@@ -12353,6 +12353,7 @@ fn isolate_slot_drop_can_access_annex_during_teardown() {
 
   struct DropCheck {
     isolate: v8::UnsafeRawIsolatePtr,
+    dropped: Rc<std::cell::Cell<bool>>,
   }
 
   impl Drop for DropCheck {
@@ -12361,19 +12362,25 @@ fn isolate_slot_drop_can_access_annex_during_teardown() {
         unsafe { v8::Isolate::ref_from_raw_isolate_ptr(&self.isolate) };
       let handle = isolate.thread_safe_handle();
       assert!(
-        !handle.cancel_terminate_execution(),
-        "slot Drop should observe a disposed IsolateHandle"
+        handle.cancel_terminate_execution(),
+        "slot destructors must be able to reset handles on the live isolate"
       );
+      self.dropped.set(true);
     }
   }
 
-  {
+  let dropped = Rc::new(std::cell::Cell::new(false));
+  let handle = {
     let isolate = &mut v8::Isolate::new(Default::default());
     let isolate_ptr = unsafe { isolate.as_raw_isolate_ptr() };
     isolate.set_slot(DropCheck {
       isolate: isolate_ptr,
+      dropped: dropped.clone(),
     });
-  }
+    isolate.thread_safe_handle()
+  };
+  assert!(dropped.get());
+  assert!(!handle.cancel_terminate_execution());
 }
 
 #[test]
