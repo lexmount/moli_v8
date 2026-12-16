@@ -9180,7 +9180,7 @@ fn cpu_profiler_bindings() {
 fn synthetic_evaluation_steps<'s>(
   context: v8::Local<'s, v8::Context>,
   module: v8::Local<v8::Module>,
-) -> Option<v8::Local<'s, v8::Value>> {
+) -> Option<v8::Local<'s, v8::Promise>> {
   v8::callback_scope!(unsafe scope, context);
   let mut set = |name, value| {
     let name = v8::String::new(scope, name).unwrap();
@@ -9211,7 +9211,7 @@ fn synthetic_evaluation_steps<'s>(
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   let undefined = v8::undefined(scope);
   resolver.resolve(scope, undefined.into()).unwrap();
-  Some(resolver.get_promise(scope).into())
+  Some(resolver.get_promise(scope))
 }
 
 #[test]
