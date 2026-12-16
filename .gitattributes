@@ -1,0 +1,2 @@
+# Preserve the release checksums, including Windows line endings.
+gen/src_binding_*.rs -text whitespace=cr-at-eol
