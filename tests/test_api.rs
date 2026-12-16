@@ -14701,12 +14701,9 @@ fn test_regexp_backtrack_limit() {
   assert!(matched);
 }
 
-// Zero is V8's kNoBacktrackLimit sentinel, and NewWithBacktrackLimit ApiChecks
-// against it — which aborts the process rather than returning an empty handle,
-// even in release builds. The binding rejects it first.
+// V8 aborts on the unlimited sentinel and on limits above its Smi range.
 #[test]
-#[should_panic(expected = "backtrack_limit must not be zero")]
-fn test_regexp_backtrack_limit_zero_panics() {
+fn test_regexp_rejects_invalid_backtrack_limits() {
   let _setup_guard = setup::parallel_test();
   let isolate = &mut v8::Isolate::new(Default::default());
   v8::scope!(let scope, isolate);
@@ -14714,35 +14711,19 @@ fn test_regexp_backtrack_limit_zero_panics() {
   let scope = &mut v8::ContextScope::new(scope, context);
 
   let pattern = v8::String::new(scope, "a").unwrap();
-  let _ = v8::RegExp::new_with_backtrack_limit(
-    scope,
-    pattern,
-    v8::RegExpCreationFlags::empty(),
-    0,
-  );
-}
-
-// Likewise, V8 requires the limit to be a valid Smi and aborts otherwise. The
-// Smi range depends on pointer compression, so the bound comes from V8.
-#[test]
-#[should_panic(expected = "exceeds the maximum")]
-fn test_regexp_backtrack_limit_too_large_panics() {
-  let _setup_guard = setup::parallel_test();
-  let isolate = &mut v8::Isolate::new(Default::default());
-  v8::scope!(let scope, isolate);
-  let context = v8::Context::new(scope, Default::default());
-  let scope = &mut v8::ContextScope::new(scope, context);
-
   let max = v8::RegExp::max_backtrack_limit();
-  assert!(max < u32::MAX, "max backtrack limit should leave headroom");
-
-  let pattern = v8::String::new(scope, "a").unwrap();
-  let _ = v8::RegExp::new_with_backtrack_limit(
-    scope,
-    pattern,
-    v8::RegExpCreationFlags::empty(),
-    max + 1,
-  );
+  assert!(max < u32::MAX);
+  for limit in [0, max + 1, u32::MAX] {
+    assert!(
+      v8::RegExp::new_with_backtrack_limit(
+        scope,
+        pattern,
+        v8::RegExpCreationFlags::empty(),
+        limit,
+      )
+      .is_none()
+    );
+  }
 }
 
 #[test]
