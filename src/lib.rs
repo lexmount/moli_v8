@@ -36,6 +36,7 @@ mod binding;
 mod context;
 pub use context::ContextOptions;
 pub mod cppgc;
+mod cpu_profiler;
 mod data;
 mod date;
 mod exception;
@@ -96,6 +97,9 @@ pub mod simdutf;
 pub mod V8;
 
 pub use array_buffer::*;
+pub use cpu_profiler::{
+  CpuTraceProfile, CpuTraceProfiler, CpuTraceProfilerStopError,
+};
 pub use data::*;
 pub use exception::*;
 pub use external_references::ExternalReference;
