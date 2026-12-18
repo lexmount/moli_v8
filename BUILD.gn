@@ -6,6 +6,17 @@ static_library("rusty_v8") {
   sources = [
     "src/binding.cc",
     "src/crdtp_binding.cc",
+    "src/context_ext.cc",
+    "src/cpu_profiler_ext.cc",
+    "src/inspector_client_ext.cc",
+    "src/inspector_context_ext.cc",
+    "src/inspector_session_ext.cc",
+    "src/locale_ext.cc",
+    "src/microtasks_scope_ext.cc",
+    "src/module_ext.cc",
+    "src/object_template_ext.cc",
+    "src/script_compiler_ext.cc",
+    "src/wasm_ext.cc",
   ]
   deps = [
     "//build/config:shared_library_deps",
@@ -46,6 +57,7 @@ config("rusty_v8_config") {
   include_dirs = [
     ".",
     "v8",
+    "v8/include",
     ".",
     "$target_gen_dir",
     "$target_gen_dir/v8",
@@ -54,7 +66,7 @@ config("rusty_v8_config") {
     "$target_gen_dir/src/deno_inspector",
   ]
 
-  defines = []
+  defines = [ "MOLI_V8_IN_TREE" ]
   if (is_debug) {
     defines += [ "DEBUG" ]
   }

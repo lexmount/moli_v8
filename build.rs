@@ -69,7 +69,6 @@ fn main() {
     "GN_ARGS",
     "HOST",
     "LIBCLANG_PATH",
-    "MOLI_V8_ARCHIVE_ONLY",
     "MOLI_ANDROID_CLANG_ARGS",
     "MOLI_ANDROID_V8_CXX",
     "MOLI_ANDROID_V8_DEFINES",
@@ -120,14 +119,7 @@ fn main() {
     return;
   }
 
-  // Cross builds generate the archive and target bindings first. The
-  // downstream build compiles the bridges with that archive's GN defines.
-  let archive_only = env_bool("MOLI_V8_ARCHIVE_ONLY");
-  assert!(
-    !archive_only || env_bool("V8_FROM_SOURCE"),
-    "MOLI_V8_ARCHIVE_ONLY requires V8_FROM_SOURCE=1"
-  );
-  if is_arm64_ios() && !archive_only {
+  if is_arm64_ios() && !env_bool("V8_FROM_SOURCE") {
     require_ios_artifacts();
   }
 
@@ -175,9 +167,6 @@ fn main() {
 
     build_v8(is_asan);
     build_binding();
-    if !archive_only {
-      build_moli_v8_ext(&moli_v8_ext_sources);
-    }
 
     return;
   }
@@ -484,11 +473,7 @@ fn build_moli_v8_ext(sources: &[PathBuf]) {
     .cpp(true)
     .warnings(false)
     .include(".")
-    .include(if env_bool("V8_FROM_SOURCE") {
-      "v8/include"
-    } else {
-      "gen/include"
-    })
+    .include("gen/include")
     .std(if linux { "c++23" } else { "c++20" })
     .flag_if_supported("-w");
   if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("ohos") {
