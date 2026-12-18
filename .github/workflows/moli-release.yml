@@ -65,10 +65,19 @@ jobs:
           echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-21 main" | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libclang-21-dev clang-21 lld-21
+          # Bindgen also invokes a clang driver to discover system headers.
+          # Mixing its builtins with another LLVM version hides libc's stdint.h.
           echo "LIBCLANG_PATH=/usr/lib/llvm-21/lib" >> "$GITHUB_ENV"
+          if [[ $TARGET == *-linux-gnu ]]; then
+            echo "CLANG_PATH=/usr/lib/llvm-21/bin/clang" >> "$GITHUB_ENV"
+            echo "RUSTY_V8_BINDGEN_RESOURCE_DIR=$(clang-21 -print-resource-dir)" >> "$GITHUB_ENV"
+          fi
           case "$TARGET" in
             armv7-*) sudo apt-get install -y g++-arm-linux-gnueabihf libc6-i386 lib32gcc-s1 ;;
-            aarch64-unknown-linux-gnu) sudo apt-get install -y g++-aarch64-linux-gnu ;;
+            aarch64-unknown-linux-gnu)
+              sudo apt-get install -y g++-aarch64-linux-gnu
+              echo "RUSTY_V8_GLIBC_PREFIX=/usr/aarch64-linux-gnu" >> "$GITHUB_ENV"
+              ;;
           esac
       - name: Install macOS libclang
         if: runner.os == 'macOS' && !contains(matrix.target, '-ios')
