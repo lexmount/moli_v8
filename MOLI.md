@@ -5,35 +5,58 @@ and [V8 15.8.62.23](https://github.com/denoland/v8/commit/297f7771e10071f09a77a5
 The Moli workspace pins a commit on this branch in its Cargo manifest.
 The `Moli-Commit` trailers identify the original changes in `lexmount/moli`.
 
-## Prebuilt packages and source builds
+## Release builds
 
-Normal Cargo builds link the matching upstream archive. The generated Rust
-bindings in `gen/` and public headers in `gen/include/` come from the published
-`v8-158.1.0.crate` (SHA-256 `9d75077d9df3edb43e4826380649c15c228af8f3d4b4fa1f9565341e8bff6d0f`).
-The headers let Cargo compile the Moli bridges without fetching Chromium.
-The git submodules are pinned and opt-in.
+[The release workflow](.github/workflows/moli-release.yml) uses
+[`targets.txt`](tools/moli/targets.txt) as the list of supported Rust triples,
+GitHub runners and pointer compression variants. It builds the static library
+with GN, generates Rust bindings and publishes both files using the upstream
+rusty_v8 names. OHOS uses an ARM64 musl build with DrumBrake and an OHOS asset
+name. The iOS device and simulator artifacts are separate.
 
-For a full source build, run `tools/clone_submodules.sh` before following
-the [upstream instructions](README.md#build-v8-from-source). To run the
-API tests against the prebuilt archive, only the ICU fixture is required.
+To publish a revision, update [`release-tag`](tools/moli/release-tag) with a
+fresh `moli-<version>-r<number>` tag and commit it on this branch. Start the
+build by pushing the tag.
+
+```sh
+tag=$(cat tools/moli/release-tag)
+git tag "$tag"
+git push origin "refs/tags/$tag"
+```
+
+The publish job checks the complete artifact list and generates
+`SHA256SUMS`. For an infrastructure failure, rerun failed jobs. For changes
+to a build input, use a fresh tag. Update the Moli workspace pin after the
+release is available.
+
+## Using the archives
+
+Cargo verifies the checksums of the archive and bindings before using them.
+For offline builds put those two files and `SHA256SUMS` in a directory and
+set `RUSTY_V8_ARCHIVE` to its absolute path. Chromium submodules are opt-in.
+The [mobile SDK licenses](moli-licenses) are checked against the pinned
+sources when building the release.
+
+If the release manifest is unavailable, desktop builds can use the upstream
+archive and compile the bridges locally. A missing or corrupt asset in a
+published manifest is an error. Mobile and ARMv7 targets require a Moli build.
+The fallback bindings and headers in `gen/` come from `v8-158.1.0.crate`
+(SHA-256 `9d75077d9df3edb43e4826380649c15c228af8f3d4b4fa1f9565341e8bff6d0f`).
+
+For local source builds use `tools/moli/build.sh <target>` in a dedicated
+checkout with the host dependencies from the workflow. Running the API
+tests against an archive only requires the ICU fixture.
 
 ```sh
 git submodule update --init --checkout --depth 1 -- third_party/icu
 cargo test --locked --lib --tests --features v8_enable_pointer_compression
 ```
 
-The cross-build scripts in `lexmount/moli` call `tools/prepare_moli_v8.sh`
-in a dedicated checkout of the same revision. It prepares the submodules
-and applies the iOS or OHOS patches as needed. The first Cargo invocation
-sets `V8_FROM_SOURCE=1` and `MOLI_V8_ARCHIVE_ONLY=1` to produce the archive
-and matching Rust bindings. The Moli build then checks the artifacts and
-compiles the bridges with the target toolchain and GN settings.
-
 ## Moli extensions
 
-- `build.rs` compiles Moli's small V8 C++ shims through
-  `build_moli_v8_ext()`. Keep new Moli-owned C++ shims in separate
-  `src/*_ext.cc` files instead of editing upstream `src/binding.cc` directly.
+- Add each `src/*_ext.cc` translation unit to `BUILD.gn`. GN builds these
+  bridges with the same compiler, headers and ABI as V8. The desktop
+  fallback discovers them through `build_moli_v8_ext()` in `build.rs`.
 - Windows shims use `clang-cl`, matching V8's supported Windows compiler and
   the MSVC ABI of the prebuilt archive. V8's public headers use Clang builtins
   and cannot be compiled as C++ translation units by `cl.exe`.
@@ -60,7 +83,7 @@ compiles the bridges with the target toolchain and GN settings.
   upgrade. The archive must keep the default `v8_enable_tdz_hole=true`.
 - `src/wasm_ext.cc` exposes compile-time imports for JS string builtins and
   imported string constants. Calls without compile options stay on rusty_v8's
-  native Rust/C ABI path; this avoids crossing the prebuilt-libc++/host-libstdc++
+  native Rust/C ABI path. This avoids crossing the prebuilt-libc++/host-libstdc++
   `std::span` ABI boundary from the local C++ extension.
 - `src/cpu_profiler_ext.cc` and `src/cpu_profiler.rs` expose the sampling
   profiler used by Moli diagnostics.
@@ -101,7 +124,7 @@ compiles the bridges with the target toolchain and GN settings.
 Start from the matching upstream tag. Refresh the public headers, generated
 bindings and crate checksum, then replay the individual Moli changes and
 check whether the engine backports are still needed. Update the V8 version,
-fork revision, OHOS crate checksum and Inspector schemas in `lexmount/moli`.
+fork revision and Inspector schemas in `lexmount/moli`.
 Run `cargo tree --locked -i v8` there to verify that the workspace and
 transitive consumers resolve the same fork.
 
