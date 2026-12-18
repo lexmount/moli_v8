@@ -21,6 +21,13 @@ jobs:
         run: |
           test "$GITHUB_REF_NAME" = "$(cat tools/moli/release-tag)"
           echo "matrix=$(python3 tools/moli/release.py)" >> "$GITHUB_OUTPUT"
+      - name: Check the Moli bridges before building Chromium dependencies
+        run: |
+          flags=(-std=c++23 -fsyntax-only -I. -Igen/include -DMOLI_V8_IN_TREE
+                 -DV8_DEPRECATION_WARNINGS -Werror=deprecated-declarations)
+          g++ "${flags[@]}" src/*_ext.cc
+          g++ "${flags[@]}" -DV8_COMPRESS_POINTERS -DV8_COMPRESS_POINTERS_IN_SHARED_CAGE \
+            -DV8_31BIT_SMIS_ON_64BIT_ARCH src/*_ext.cc
 
   build:
     needs: plan
