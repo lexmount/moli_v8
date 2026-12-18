@@ -15,7 +15,8 @@ git submodule sync --recursive
 
 for attempt in 1 2 3; do
   if git -c protocol.version=2 \
-    submodule update --init --force --depth=10 --recursive 2>&1 | tee "$log"; then
+    submodule update --init --checkout --force --depth=10 --recursive \
+      -- . ':(exclude)tools/win' 2>&1 | tee "$log"; then
     exit 0
   fi
   echo "::warning::submodule update failed (attempt $attempt)"
@@ -25,7 +26,7 @@ for attempt in 1 2 3; do
     git submodule deinit --force -- "$path" || true
     rm -rf ".git/modules/$path" "$path"
     git -c protocol.version=2 \
-      submodule update --init --force --filter=blob:none -- "$path"
+      submodule update --init --checkout --force --filter=blob:none -- "$path"
   done
   sleep $((attempt * 5))
 done
