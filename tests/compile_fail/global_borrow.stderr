@@ -6,5 +6,5 @@ error[E0308]: mismatched types
    |          |
    |          expected due to this
    |
-   = note: expected reference `&v8::String`
-              found reference `&v8::Global<v8::String>`
+   = note: expected reference `&String`
+              found reference `&v8::Global<String>`

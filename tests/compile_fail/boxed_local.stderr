@@ -25,7 +25,6 @@ error[E0716]: temporary value dropped while borrowed
    |   - temporary value is freed at the end of this statement
    |
    = note: consider using a `let` binding to create a longer lived value
-   = note: this error originates in the macro `pin` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0716]: temporary value dropped while borrowed
   --> tests/compile_fail/boxed_local.rs:10:17
@@ -39,4 +38,3 @@ error[E0716]: temporary value dropped while borrowed
    |   - temporary value is freed at the end of this statement
    |
    = note: consider using a `let` binding to create a longer lived value
-   = note: this error originates in the macro `pin` (in Nightly builds, run with -Z macro-backtrace for more info)
