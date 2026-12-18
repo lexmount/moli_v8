@@ -14,6 +14,17 @@ with GN, generates Rust bindings and publishes both files using the upstream
 rusty_v8 names. OHOS uses an ARM64 musl build with DrumBrake and an OHOS asset
 name. The iOS device and simulator artifacts are separate.
 
+We follow the [pinned V8 defaults](https://github.com/denoland/v8/blob/297f7771e10071f09a77a53b3d1955957e4ceca5/gni/v8.gni#L354-L358)
+for pointer compression. All x86_64 and aarch64 releases use the shared
+compression cage. ARMv7 uses native 32-bit pointers. The release script checks
+the GN setting against the selected archive variant.
+
+Pointer compression and the allocator are configured separately. GNU/Linux
+x86_64 and aarch64 and both macOS builds include the PartitionAlloc shim.
+Windows keeps the host CRT allocator, Android links outside GN without malloc
+wrapping, and OHOS uses musl without the glibc IFUNC headers. The V8 sandbox
+stays disabled because Moli passes Rust-owned buffers to V8.
+
 To publish a revision, update [`release-tag`](tools/moli/release-tag) with a
 fresh `moli-<version>-r<number>` tag and commit it on this branch. Start the
 build by pushing the tag.
@@ -37,9 +48,10 @@ set `RUSTY_V8_ARCHIVE` to its absolute path. Chromium submodules are opt-in.
 The [mobile SDK licenses](moli-licenses) are checked against the pinned
 sources when building the release.
 
-If the release manifest is unavailable, desktop builds can use the upstream
-archive and compile the bridges locally. A missing or corrupt asset in a
-published manifest is an error. Mobile and ARMv7 targets require a Moli build.
+If the manifest is unavailable, GNU/Linux x86_64 and macOS can use upstream
+compressed archives and compile the bridges locally. The other release targets
+require a Moli archive. A missing or corrupt asset in a published manifest is
+an error.
 The fallback bindings and headers in `gen/` come from `v8-158.1.0.crate`
 (SHA-256 `9d75077d9df3edb43e4826380649c15c228af8f3d4b4fa1f9565341e8bff6d0f`).
 

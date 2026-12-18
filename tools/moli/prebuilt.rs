@@ -39,6 +39,12 @@ pub(super) fn requires_moli_archive() -> bool {
     Ok("ios" | "android")
   ) || env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("ohos")
     || env::var("TARGET").as_deref() == Ok("armv7-unknown-linux-gnueabihf")
+    // Upstream has no compressed archive to fall back to on these desktops.
+    || (env::var_os("CARGO_FEATURE_V8_ENABLE_POINTER_COMPRESSION").is_some()
+      && matches!(
+        env::var("TARGET").as_deref(),
+        Ok("aarch64-unknown-linux-gnu" | "x86_64-pc-windows-msvc" | "aarch64-pc-windows-msvc")
+      ))
 }
 
 pub(super) fn install() -> bool {
@@ -150,21 +156,12 @@ mod tests {
 
   #[test]
   fn moli_release_variants() {
-    for target in [
-      "x86_64-unknown-linux-gnu",
-      "aarch64-apple-ios-sim",
-      "aarch64-unknown-linux-ohos",
-    ] {
-      assert!(supported(target, "_ptrcomp"));
-      assert!(!supported(target, ""));
-    }
-    for target in [
-      "armv7-unknown-linux-gnueabihf",
-      "aarch64-linux-android",
-      "aarch64-pc-windows-msvc",
-    ] {
-      assert!(supported(target, ""));
-      assert!(!supported(target, "_ptrcomp"));
+    for line in TARGETS.lines() {
+      let target = line.split_whitespace().next().unwrap();
+      let compressed =
+        target.starts_with("aarch64-") || target.starts_with("x86_64-");
+      assert_eq!(supported(target, "_ptrcomp"), compressed, "{target}");
+      assert_eq!(supported(target, ""), !compressed, "{target}");
     }
     assert!(!supported("aarch64-apple-ios", "_ptrcomp_sandbox"));
   }

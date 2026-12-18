@@ -1,12 +1,12 @@
 x86_64-unknown-linux-gnu          ubuntu-22.04   ptrcomp
-aarch64-unknown-linux-gnu         ubuntu-22.04   default
+aarch64-unknown-linux-gnu         ubuntu-22.04   ptrcomp
 armv7-unknown-linux-gnueabihf     ubuntu-22.04   default
 x86_64-apple-darwin               macos-15       ptrcomp
 aarch64-apple-darwin              macos-15       ptrcomp
-x86_64-pc-windows-msvc            windows-2025   default
-aarch64-pc-windows-msvc           windows-2025   default
+x86_64-pc-windows-msvc            windows-2025   ptrcomp
+aarch64-pc-windows-msvc           windows-2025   ptrcomp
 aarch64-apple-ios                 macos-latest   ptrcomp
 aarch64-apple-ios-sim             macos-latest   ptrcomp
-aarch64-linux-android             ubuntu-24.04   default
-x86_64-linux-android              ubuntu-24.04   default
+aarch64-linux-android             ubuntu-24.04   ptrcomp
+x86_64-linux-android              ubuntu-24.04   ptrcomp
 aarch64-unknown-linux-ohos        ubuntu-22.04   ptrcomp

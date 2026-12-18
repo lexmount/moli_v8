@@ -67,4 +67,5 @@ PY
     fi
 fi
 export MOLI_ANDROID_CLANG_ARGS="--target=$target$api --sysroot=$tool/sysroot -resource-dir=$("$CLANG_BASE_PATH/bin/clang" -print-resource-dir)"
-export GN_ARGS="v8_target_cpu=\"$cpu\" target_cpu=\"$cpu\" target_os=\"android\" default_min_sdk_version=$api android_ndk_api_level=$api symbol_level=0 v8_monolithic_for_shared_library=true"
+# Android's allocator shim requires --wrap on the final link, outside GN for Molio.
+export GN_ARGS="v8_enable_partition_alloc=false v8_target_cpu=\"$cpu\" target_cpu=\"$cpu\" target_os=\"android\" default_min_sdk_version=$api android_ndk_api_level=$api symbol_level=0 v8_monolithic_for_shared_library=true"

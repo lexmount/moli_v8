@@ -5,8 +5,8 @@ cd "$(dirname "$0")/../.."
 target=${1:?expected a release target}
 variant=$(awk -v target="$target" '$1 == target {print $3}' tools/moli/targets.txt)
 case "$variant" in
-    ptrcomp) suffix=_ptrcomp ;;
-    default) suffix="" ;;
+    ptrcomp) suffix=_ptrcomp; compressed=true ;;
+    default) suffix=""; compressed=false ;;
     *) echo "Unsupported release target $target" >&2; exit 2 ;;
 esac
 cargo_target=$target
@@ -49,6 +49,8 @@ case "$target" in
     *)
         tools/clone_submodules.sh
         if [[ $target == *-windows-msvc ]]; then
+            # Keep the host CRT allocator. The standalone shim overrides UCRT symbols.
+            export GN_ARGS="v8_enable_partition_alloc=false"
             # The tools/win mirror can advertise commits before their objects exist.
             mkdir -p tools/win
             curl -fsSL --retry 5 --retry-all-errors -o "$work/tools-win.tar.gz" \
@@ -69,6 +71,8 @@ if [[ $variant == ptrcomp ]]; then args+=(--features v8_enable_pointer_compressi
 cargo build "${args[@]}"
 gn="target/$cargo_target/release/gn_out"
 [[ -f "$gn/args.gn" ]] || gn="target/$cargo_target/release/build/gn_out"
+# Catch a mismatched GN build before publishing it under the requested ABI.
+grep -Eq "^v8_enable_pointer_compression = ${compressed}[[:space:]]*$" "$gn/args.gn"
 case "$target" in
     *-apple-ios*) (source tools/moli/check-ios.sh) ;;
     *-android)
@@ -79,7 +83,6 @@ case "$target" in
         grep -Fxq 'use_musl = true' "$gn/args.gn"
         grep -Fxq 'v8_enable_partition_alloc = false' "$gn/args.gn"
         grep -Fxq 'v8_enable_drumbrake = true' "$gn/args.gn"
-        grep -Fxq 'v8_enable_pointer_compression = true' "$gn/args.gn"
         grep -Fxq 'v8_drumbrake_bounds_checks = true' "$gn/args.gn"
         ar t "$gn/obj/librusty_v8.a" | grep 'wasm-interpreter-runtime\.o$'
         ;;
