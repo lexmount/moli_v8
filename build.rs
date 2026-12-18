@@ -69,6 +69,7 @@ fn main() {
     "GN_ARGS",
     "HOST",
     "LIBCLANG_PATH",
+    "MOLI_V8_ARCHIVE_ONLY",
     "MOLI_ANDROID_V8_CXX",
     "MOLI_ANDROID_V8_DEFINES",
     "MOLI_ANDROID_V8_SOURCE",
@@ -118,7 +119,14 @@ fn main() {
     return;
   }
 
-  if is_arm64_ios() {
+  // Cross builds generate the archive and target bindings first. The
+  // downstream build compiles the bridges with that archive's GN defines.
+  let archive_only = env_bool("MOLI_V8_ARCHIVE_ONLY");
+  assert!(
+    !archive_only || env_bool("V8_FROM_SOURCE"),
+    "MOLI_V8_ARCHIVE_ONLY requires V8_FROM_SOURCE=1"
+  );
+  if is_arm64_ios() && !archive_only {
     require_ios_artifacts();
   }
 
@@ -166,7 +174,9 @@ fn main() {
 
     build_v8(is_asan);
     build_binding();
-    build_moli_v8_ext(&moli_v8_ext_sources);
+    if !archive_only {
+      build_moli_v8_ext(&moli_v8_ext_sources);
+    }
 
     return;
   }
@@ -259,9 +269,8 @@ fn ensure_full_source_build_layout() {
   if !missing.is_empty() {
     panic!(
       "V8_FROM_SOURCE=1 requires a full upstream rusty_v8 source-build layout. \
-Missing \
-required path(s): {}. Run tools/clone_submodules.sh before using \
-V8_FROM_SOURCE=1, or provide a matching custom RUSTY_V8_ARCHIVE.",
+Missing required path(s): {}. Run tools/clone_submodules.sh first, or \
+provide a matching custom RUSTY_V8_ARCHIVE.",
       missing.join(", ")
     );
   }
