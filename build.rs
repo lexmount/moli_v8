@@ -70,6 +70,7 @@ fn main() {
     "HOST",
     "LIBCLANG_PATH",
     "MOLI_V8_ARCHIVE_ONLY",
+    "MOLI_ANDROID_CLANG_ARGS",
     "MOLI_ANDROID_V8_CXX",
     "MOLI_ANDROID_V8_DEFINES",
     "MOLI_ANDROID_V8_SOURCE",
@@ -350,7 +351,12 @@ fn build_binding() {
   ];
 
   let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap();
-  if target_os == "macos" {
+  if target_os == "android" {
+    // Limit NDK flags to the target. Ninja also runs bindgen for the host.
+    if let Ok(flags) = env::var("MOLI_ANDROID_CLANG_ARGS") {
+      clang_args.extend(flags.split_whitespace().map(str::to_owned));
+    }
+  } else if target_os == "macos" {
     let output = Command::new("xcrun")
       .args(["--show-sdk-path"])
       .output()
@@ -908,7 +914,10 @@ fn build_v8(is_asan: bool) {
 
   let target_triple = env::var("TARGET").unwrap();
   // check if the target triple describes a non-native environment
-  if target_triple != env::var("HOST").unwrap() && target_os == "android" {
+  if target_triple != env::var("HOST").unwrap()
+    && target_os == "android"
+    && !gn_args_env.contains(r#"target_os="android""#)
+  {
     let arch = if target_arch == "x86_64" {
       "x64"
     } else if target_arch == "aarch64" {
