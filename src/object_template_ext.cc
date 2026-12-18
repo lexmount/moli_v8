@@ -37,13 +37,13 @@ void v8__ObjectTemplate__SetSecurityTokenAccessCheckAndHandlers(
     v8::NamedPropertyDescriptorCallback named_descriptor,
     const v8::Value* named_data_or_null,
     v8::PropertyHandlerFlags named_flags,
-    v8::IndexedPropertyGetterCallbackV2 indexed_getter,
+    v8::IndexedPropertyGetterCallback indexed_getter,
     v8::IndexedPropertySetterCallback indexed_setter,
-    v8::IndexedPropertyQueryCallbackV2 indexed_query,
-    v8::IndexedPropertyDeleterCallbackV2 indexed_deleter,
+    v8::IndexedPropertyQueryCallback indexed_query,
+    v8::IndexedPropertyDeleterCallback indexed_deleter,
     v8::IndexedPropertyEnumeratorCallback indexed_enumerator,
     v8::IndexedPropertyDefinerCallback indexed_definer,
-    v8::IndexedPropertyDescriptorCallbackV2 indexed_descriptor,
+    v8::IndexedPropertyDescriptorCallback indexed_descriptor,
     const v8::Value* indexed_data_or_null,
     v8::PropertyHandlerFlags indexed_flags) {
   ptr_to_local(&self)->SetAccessCheckCallbackAndHandler(
