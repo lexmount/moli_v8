@@ -322,26 +322,3 @@ fn dropped_context_slots_on_kept_context() {
   drop(isolate);
   assert!(dropped.get());
 }
-
-#[test]
-fn clear_all_context_slots() {
-  setup();
-
-  let mut snapshot_creator = v8::Isolate::snapshot_creator(None, None);
-
-  {
-    let scope = pin!(v8::HandleScope::new(&mut snapshot_creator));
-    let scope = &mut scope.init();
-    let context = v8::Context::new(scope, Default::default());
-    let scope = &mut v8::ContextScope::new(scope, context);
-
-    context.set_slot(Rc::new(TestState(0)));
-    context.clear_all_slots();
-    assert!(context.get_slot::<TestState>().is_none());
-    scope.set_default_context(context);
-  }
-
-  snapshot_creator
-    .create_blob(v8::FunctionCodeHandling::Keep)
-    .unwrap();
-}

@@ -6128,6 +6128,30 @@ fn continuation_preserved_embedder_data() {
 }
 
 #[test]
+fn clear_all_context_slots() {
+  let _setup_guard = setup::sequential_test();
+  struct TestState;
+
+  let mut snapshot_creator = v8::Isolate::snapshot_creator(None, None);
+
+  {
+    let scope = pin!(v8::HandleScope::new(&mut snapshot_creator));
+    let scope = &mut scope.init();
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+
+    context.set_slot(Rc::new(TestState));
+    context.clear_all_slots();
+    assert!(context.get_slot::<TestState>().is_none());
+    scope.set_default_context(context);
+  }
+
+  snapshot_creator
+    .create_blob(v8::FunctionCodeHandling::Keep)
+    .unwrap();
+}
+
+#[test]
 fn snapshot_creator() {
   let _setup_guard = setup::sequential_test();
   // First we create the snapshot, there is a single global variable 'a' set to
