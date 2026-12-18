@@ -76,6 +76,9 @@ case "$target" in
         grep -Fxq 'target_os = "android"' "$gn/args.gn"
         ;;
     *-ohos)
+        grep -Fxq 'use_musl = true' "$gn/args.gn"
+        grep -Fxq 'v8_enable_partition_alloc = false' "$gn/args.gn"
+        grep -Fxq 'v8_enable_drumbrake = true' "$gn/args.gn"
         grep -Fxq 'v8_enable_pointer_compression = true' "$gn/args.gn"
         grep -Fxq 'v8_drumbrake_bounds_checks = true' "$gn/args.gn"
         ar t "$gn/obj/librusty_v8.a" | grep 'wasm-interpreter-runtime\.o$'

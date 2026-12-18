@@ -19,4 +19,6 @@ mkdir -p "${SYSROOT}/etc/apk"
   --root "${SYSROOT}" --initdb --allow-untrusted \
   add musl-dev linux-headers
 export RUSTY_V8_MUSL_SYSROOT="$SYSROOT"
-export GN_ARGS='v8_enable_webassembly=true v8_enable_drumbrake=true v8_drumbrake_bounds_checks=true'
+# Shared pointer compression defaults to PartitionAlloc on Linux. Its ARM64
+# hardware detection includes glibc's <sys/ifunc.h>, which musl does not ship.
+export GN_ARGS='v8_enable_partition_alloc=false v8_enable_webassembly=true v8_enable_drumbrake=true v8_drumbrake_bounds_checks=true'
