@@ -1,5 +1,8 @@
 # Rusty V8 Binding
 
+The `moli-158.1.0` branch contains [Moli's extensions and build instructions](MOLI.md).
+The upstream README follows below.
+
 V8 Version: 15.8.62.23
 
 [![ci](https://github.com/denoland/rusty_v8/actions/workflows/ci.yml/badge.svg)](https://github.com/denoland/rusty_v8/actions)
@@ -208,8 +211,8 @@ a warning instead of failing the build.
 
 ## Build V8 from Source
 
-Use `V8_FROM_SOURCE=1 cargo build -vv` to build the crate completely from
-source.
+Run `tools/clone_submodules.sh` first, then use `V8_FROM_SOURCE=1 cargo build -vv`
+to build the crate completely from source.
 
 The build scripts require Python 3 to be available as `python3` in your `PATH`.
 If you want to specify the exact binary of Python to use, you should use the

@@ -1,0 +1,114 @@
+# Moli's V8 bindings
+
+This branch builds on [rusty_v8 v158.1.0](https://github.com/denoland/rusty_v8/commit/f7258fb721d8c52a96ea366a94f67c17c846fbfe)
+and [V8 15.8.62.23](https://github.com/denoland/v8/commit/297f7771e10071f09a77a53b3d1955957e4ceca5).
+The Moli workspace pins a commit on this branch in its Cargo manifest.
+The `Moli-Commit` trailers identify the original changes in `lexmount/moli`.
+
+## Prebuilt packages and source builds
+
+Normal Cargo builds link the matching upstream archive. The generated Rust
+bindings in `gen/` and public headers in `gen/include/` come from the published
+`v8-158.1.0.crate` (SHA-256 `9d75077d9df3edb43e4826380649c15c228af8f3d4b4fa1f9565341e8bff6d0f`).
+The headers let Cargo compile the Moli bridges without fetching Chromium.
+The git submodules are pinned and opt-in.
+
+For a full source build, run `tools/clone_submodules.sh` before following
+the [upstream instructions](README.md#build-v8-from-source). To run the
+API tests against the prebuilt archive, only the ICU fixture is required.
+
+```sh
+git submodule update --init --checkout --depth 1 -- third_party/icu
+cargo test --locked --lib --tests --features v8_enable_pointer_compression
+```
+
+The cross-build scripts in `lexmount/moli` call `tools/prepare_moli_v8.sh`
+in a dedicated checkout of the same revision. It prepares the submodules
+and applies the iOS or OHOS patches as needed. The first Cargo invocation
+sets `V8_FROM_SOURCE=1` and `MOLI_V8_ARCHIVE_ONLY=1` to produce the archive
+and matching Rust bindings. The Moli build then checks the artifacts and
+compiles the bridges with the target toolchain and GN settings.
+
+## Moli extensions
+
+- `build.rs` compiles Moli's small V8 C++ shims through
+  `build_moli_v8_ext()`. Keep new Moli-owned C++ shims in separate
+  `src/*_ext.cc` files instead of editing upstream `src/binding.cc` directly.
+- Windows shims use `clang-cl`, matching V8's supported Windows compiler and
+  the MSVC ABI of the prebuilt archive. V8's public headers use Clang builtins
+  and cannot be compiled as C++ translation units by `cl.exe`.
+- `src/object_template_ext.cc` exposes the template access checks and lazy
+  property side-effect options used by the DOM bindings. Object native data
+  properties use upstream's `SetAccessor` bridge to V8's setter V2 API.
+- `src/context_ext.cc` exposes backup-incumbent-context scopes, cached getter
+  templates and receiver access checks. Global detachment and context disposal
+  use the upstream bindings.
+- `src/inspector_context_ext.cc` and `src/inspector_session_ext.cc` expose the
+  inspector context/session operations required by Moli's CDP implementation.
+  Keep the session state vector opaque. The archive's CRDTP helpers own its
+  storage and copy out the CBOR bytes. Chromium libc++ and the host standard
+  library can use different vector layouts.
+- `src/inspector_client_ext.cc` exposes the Inspector deep serialization and
+  command line API callbacks. Rust exchanges opaque pointers and V8 locals
+  with the C++ bridge.
+  The bridge matches Chromium's register return for Inspector-owned pointers
+  when the local standard library uses an indirect return. The
+  `inspector_deep_serialization` test exercises this with the linked archive.
+- `src/module_ext.cc` exposes the synthetic-module export hook used to write
+  V8's uninitialized binding sentinel for Wasm `v128` namespace cells. Check
+  `RootIndex::kTdzHoleValue` in the pinned V8 `src/roots/roots.h` at each
+  upgrade. The archive must keep the default `v8_enable_tdz_hole=true`.
+- `src/wasm_ext.cc` exposes compile-time imports for JS string builtins and
+  imported string constants. Calls without compile options stay on rusty_v8's
+  native Rust/C ABI path; this avoids crossing the prebuilt-libc++/host-libstdc++
+  `std::span` ABI boundary from the local C++ extension.
+- `src/cpu_profiler_ext.cc` and `src/cpu_profiler.rs` expose the sampling
+  profiler used by Moli diagnostics.
+
+## Version-specific corrections
+
+- The iOS device build asks Darwin for an aligned cage reservation and
+  uses the Xcode linker for Chromium host tools. Android builds respect
+  the NDK flags supplied by the Moli build scripts.
+- The iOS and OHOS source builds apply `patches/arm64-drumbrake-flags.patch`
+  to the pinned V8 submodule. Drop this ARM64 backport of
+  [V8 d1204af11b95](https://github.com/v8/v8/commit/d1204af11b954751db6279725b5db526cd3ccb04)
+  when the interpreter uses `SharedFunctionInfo::Flags` for the JS receiver check.
+- `patches/drumbrake-managed-handles.patch` backports the interpreter sources
+  from [V8 c8b709085e21](https://github.com/v8/v8/commit/c8b709085e21e905a5d24a133e0591271b0231ca).
+  It keeps the interpreter alive across calls that can trigger GC and updates
+  the remaining `raw()` and `TrustedCast` calls for the 15.8 APIs.
+- `src/module.rs` requires a `Promise` from synthetic module evaluation steps
+  on both callback ABIs. This matches `v8-script.h` and catches invalid return
+  types before V8's runtime check aborts the process.
+- `src/function.rs` declares `v8::Function::GetName()` as returning `Value`,
+  matching V8's public API. Declaring it as `String` is unsound for callable
+  proxies and other non-string names.
+- The snapshot path in `src/isolate.rs` drops isolate slots and guaranteed
+  context-annex finalizers before disposing the isolate handle. This lets their
+  `Weak` globals reset while V8 is live and prevents unserialized native-context
+  handles from reaching `SnapshotCreator::CreateBlob()`.
+- Ordinary isolate teardown uses the same ordering before V8's final teardown
+  GC. Weak handles also retain their callback data until V8's second pass has
+  run, even when the guaranteed-finalizer map is being drained.
+- Ordinary isolate teardown and snapshot-creator teardown are covered by
+  `context_annex_weak_handles_are_safe_during_isolate_teardown` and
+  `snapshot_creator_cleans_up_context_annex_before_creating_blob` in
+  Moli’s `moli-renderer-v8/src/script_vm/document_isolate.rs`.
+
+## Upgrades
+
+Start from the matching upstream tag. Refresh the public headers, generated
+bindings and crate checksum, then replay the individual Moli changes and
+check whether the engine backports are still needed. Update the V8 version,
+fork revision, OHOS crate checksum and Inspector schemas in `lexmount/moli`.
+Run `cargo tree --locked -i v8` there to verify that the workspace and
+transitive consumers resolve the same fork.
+
+## Bounded regular expressions
+
+Moli uses upstream's `RegExp::new_with_backtrack_limit` binding and the linked
+archive's `RegExp::max_backtrack_limit()`. The Rust wrapper returns `None`
+for zero or out-of-range limits and preserves the pending exception for
+invalid syntax. `moli-v8-test-util/tests/regexp_bindings.rs` covers these
+cases with and without pointer compression.
