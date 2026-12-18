@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Run in a clean checkout after installing the host dependencies.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+target=${1:?expected a release target}
+variant=$(awk -v target="$target" '$1 == target {print $3}' tools/moli/targets.txt)
+case "$variant" in
+    ptrcomp) suffix=_ptrcomp ;;
+    default) suffix="" ;;
+    *) echo "Unsupported release target $target" >&2; exit 2 ;;
+esac
+cargo_target=$target
+if [[ $target == aarch64-unknown-linux-ohos ]]; then
+    cargo_target=aarch64-unknown-linux-musl
+fi
+rustup target add "$cargo_target"
+v8_version=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
+work="$PWD/target/moli-$target"
+mkdir -p "$work" dist
+export CARGO_TARGET_DIR=target V8_FROM_SOURCE=1
+use_python() {
+    mkdir -p "$work/bin"
+    ln -sfn "$1" "$work/bin/python"
+    ln -sfn "$1" "$work/bin/python3"
+    export PATH="$work/bin:$PATH" PYTHON="$work/bin/python3"
+}
+
+case "$target" in
+    *-apple-ios*)
+        tools/prepare_moli_v8.sh ios
+        source tools/moli/ios.sh
+        ;;
+    *-android)
+        tools/prepare_moli_v8.sh android
+        use_python "$(command -v python3)"
+        source tools/moli/android.sh
+        ;;
+    *-ohos)
+        tools/prepare_moli_v8.sh ohos
+        use_python "$(command -v python3)"
+        source tools/moli/ohos.sh
+        ;;
+    armv7-*)
+        tools/prepare_moli_v8.sh linux-armv7
+        use_python "$(command -v python3)"
+        python3 build/linux/sysroot_scripts/install-sysroot.py --arch=amd64
+        export RUSTY_V8_GLIBC_PREFIX=/usr/arm-linux-gnueabihf GN_ARGS=use_glib=false
+        ;;
+    *)
+        tools/clone_submodules.sh
+        if [[ $target == *-windows-msvc ]]; then
+            # The tools/win mirror can advertise commits before their objects exist.
+            mkdir -p tools/win
+            curl -fsSL --retry 5 --retry-all-errors -o "$work/tools-win.tar.gz" \
+                "https://chromium.googlesource.com/chromium/src/tools/win/+archive/$(git rev-parse HEAD:tools/win).tar.gz"
+            tar -xzf "$work/tools-win.tar.gz" -C tools/win
+        fi
+        ;;
+esac
+
+# A release must carry the same third-party notices that mobile consumers ship.
+cmp LICENSE moli-licenses/rusty_v8
+for file in v8/LICENSE*; do cmp "$file" "moli-licenses/${file##*/}"; done
+for lib in libc++ libc++abi; do cmp "third_party/$lib/src/LICENSE.TXT" "moli-licenses/$lib"; done
+
+# GN builds the bridges with V8's C++ ABI. Cargo also emits the matching bindings.
+args=(--locked --release --target "$cargo_target")
+if [[ $variant == ptrcomp ]]; then args+=(--features v8_enable_pointer_compression); fi
+cargo build "${args[@]}"
+gn="target/$cargo_target/release/gn_out"
+[[ -f "$gn/args.gn" ]] || gn="target/$cargo_target/release/build/gn_out"
+case "$target" in
+    *-apple-ios*) (source tools/moli/check-ios.sh) ;;
+    *-android)
+        grep -Fxq "target_cpu = \"$cpu\"" "$gn/args.gn"
+        grep -Fxq 'target_os = "android"' "$gn/args.gn"
+        ;;
+    *-ohos)
+        grep -Fxq 'v8_enable_pointer_compression = true' "$gn/args.gn"
+        grep -Fxq 'v8_drumbrake_bounds_checks = true' "$gn/args.gn"
+        ar t "$gn/obj/librusty_v8.a" | grep 'wasm-interpreter-runtime\.o$'
+        ;;
+esac
+name=librusty_v8
+ext=a
+if [[ $target == *-windows-msvc ]]; then name=rusty_v8; ext=lib; fi
+base="${suffix}_release_$target"
+gzip -9nc "$gn/obj/$name.$ext" > "dist/$name$base.$ext.gz"
+cp "$gn/src_binding.rs" "dist/src_binding$base.rs"

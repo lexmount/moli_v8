@@ -1,0 +1,108 @@
+name: Release Moli V8
+
+on:
+  push:
+    tags: ['moli-*']
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    if: github.repository == 'lexmount/moli_v8'
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - id: plan
+        run: |
+          test "$GITHUB_REF_NAME" = "$(cat tools/moli/release-tag)"
+          echo "matrix=$(python3 tools/moli/release.py)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    name: ${{ matrix.target }} (${{ matrix.variant }})
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: "0"
+      RUSTUP_TOOLCHAIN: "1.100.0"
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: Keep source and license bytes unchanged
+        run: |
+          git config --global core.symlinks true
+          git config --global core.autocrlf false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Install Linux host and target tools
+        if: runner.os == 'Linux'
+        run: |
+          . /etc/os-release
+          curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor | sudo tee /usr/share/keyrings/llvm.gpg >/dev/null
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-21 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libclang-21-dev clang-21 lld-21
+          echo "LIBCLANG_PATH=/usr/lib/llvm-21/lib" >> "$GITHUB_ENV"
+          case "$TARGET" in
+            armv7-*) sudo apt-get install -y g++-arm-linux-gnueabihf libc6-i386 lib32gcc-s1 ;;
+            aarch64-unknown-linux-gnu) sudo apt-get install -y g++-aarch64-linux-gnu ;;
+          esac
+      - name: Install macOS libclang
+        if: runner.os == 'macOS' && !contains(matrix.target, '-ios')
+        run: |
+          brew install llvm@21
+          echo "LIBCLANG_PATH=$(brew --prefix llvm@21)/lib" >> "$GITHUB_ENV"
+      - name: Build V8 and generate bindings
+        run: tools/moli/build.sh "$TARGET"
+      - name: Test native Linux release
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: V8_FROM_SOURCE=1 cargo test --locked --release --target "$TARGET" --features v8_enable_pointer_compression --test slots -- --test-threads=1
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: v8-${{ matrix.target }}
+          path: dist/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: v8-*
+          merge-multiple: true
+          path: dist
+      - name: Verify the full release before publishing
+        run: |
+          python3 tools/moli/release.py --verify dist
+          (cd dist && gzip -t ./*.gz && sha256sum --check SHA256SUMS)
+      - name: Publish binaries and Rust bindings
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
+            --title "Moli V8 $GITHUB_REF_NAME" \
+            --notes "Release archives and generated bindings for Moli from $GITHUB_SHA."
