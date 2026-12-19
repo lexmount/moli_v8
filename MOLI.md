@@ -102,6 +102,11 @@ cargo test --locked --lib --tests --features v8_enable_pointer_compression
 
 ## Version-specific corrections
 
+- [The sampler patch](patches/sampler-start-calibration.patch) defers Abseil's
+  CPU frequency calibration until `Sampler::Start()` on signal-based platforms.
+  Both the CPU profiler and the `--prof` ticker pass through this method before
+  sending SIGPROF. This preserves the [livelock fix](https://github.com/v8/v8/commit/ed5a757d1cb)
+  without forcing calibration when an isolate creates its idle ticker.
 - The iOS device build asks Darwin for an aligned cage reservation and
   uses the Xcode linker for Chromium host tools. Android builds respect
   the NDK flags supplied by the Moli build scripts.

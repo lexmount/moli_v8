@@ -47,7 +47,7 @@ case "$target" in
         export RUSTY_V8_GLIBC_PREFIX=/usr/arm-linux-gnueabihf GN_ARGS=use_glib=false
         ;;
     *)
-        tools/clone_submodules.sh
+        tools/prepare_moli_v8.sh desktop
         if [[ $target == *-windows-msvc ]]; then
             # Keep the host CRT allocator. The standalone shim overrides UCRT symbols.
             export GN_ARGS="v8_enable_partition_alloc=false"
@@ -74,6 +74,18 @@ gn="target/$cargo_target/release/gn_out"
 # Catch a mismatched GN build before publishing it under the requested ABI.
 grep -Eq "^v8_enable_pointer_compression = ${compressed}[[:space:]]*$" "$gn/args.gn"
 case "$target" in
+    x86_64-unknown-linux-gnu)
+        # Check the shipped sampler even on hosts that expose tsc_freq_khz.
+        ar p "$gn/obj/librusty_v8.a" sampler.o > "$work/sampler.o"
+        caller=$(objdump -drC "$work/sampler.o" | awk '
+            /^[[:xdigit:]]+ <.*>:$/ { fn = $2 }
+            /absl::base_internal::NominalCPUFrequency\(\)/ { print fn }
+        ')
+        if [[ $caller != '<v8::sampler::Sampler::Start()>:' ]]; then
+            echo "Expected CPU frequency calibration only in Sampler::Start, found $caller" >&2
+            exit 1
+        fi
+        ;;
     *-apple-ios*) (source tools/moli/check-ios.sh) ;;
     *-android)
         grep -Fxq "target_cpu = \"$cpu\"" "$gn/args.gn"

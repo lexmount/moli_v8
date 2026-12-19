@@ -1,0 +1,23 @@
+diff --git a/src/libsampler/sampler.cc b/src/libsampler/sampler.cc
+index 53a12848..6e0a30f2 100644
+--- a/src/libsampler/sampler.cc
++++ b/src/libsampler/sampler.cc
+@@ -581,9 +581,2 @@ Sampler::Sampler(Isolate* isolate)
+   SetMutexDeadlockDetectionMode(absl::OnDeadlockCycle::kIgnore);
+-  // Abseil's Mutex contention path lazily calibrates the nominal CPU frequency
+-  // on first contention using a 1ms nanosleep loop. If SIGPROF signals arrive
+-  // at high frequency during that calibration, Linux's timer slack on relative
+-  // nanosleep restarts can cause the remaining sleep time to grow on every
+-  // EINTR, livelocking the thread. Trigger the one-time initialization before
+-  // sampling starts.
+-  absl::base_internal::NominalCPUFrequency();
+ }
+@@ -594,2 +587,8 @@ void Sampler::Start() {
+   DCHECK(!IsActive());
++#if defined(USE_SIGNALS)
++  // Every isolate constructs a Ticker, even when profiling is disabled.
++  // Finish Abseil's one-time calibration before enabling SIGPROF. Otherwise
++  // frequent signals can livelock its nanosleep retries (crbug.com/568221655).
++  absl::base_internal::NominalCPUFrequency();
++#endif
+   SetActive(true);
