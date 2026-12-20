@@ -160,13 +160,25 @@ fn main() {
     return;
   }
 
-  if moli_prebuilt::install() {
-    return;
+  if !moli_prebuilt::install() {
+    print_prebuilt_src_binding_path();
+    download_static_lib_binaries();
+    if !moli_prebuilt::requires_moli_archive() {
+      build_moli_v8_ext(&moli_v8_ext_sources());
+      return;
+    }
   }
-  print_prebuilt_src_binding_path();
-  download_static_lib_binaries();
-  if !moli_prebuilt::requires_moli_archive() {
-    build_moli_v8_ext(&moli_v8_ext_sources());
+
+  // The r6 archives predate these four bridges. Source builds and the next
+  // release include them through BUILD.gn, and the upstream fallback above
+  // compiles every bridge locally.
+  if moli_prebuilt::TAG.trim() == "moli-158.1.0-r6" {
+    build_moli_v8_ext(&[
+      "src/function_ext.cc".into(),
+      "src/isolate_ext.cc".into(),
+      "src/message_ext.cc".into(),
+      "src/shared_array_buffer_ext.cc".into(),
+    ]);
   }
 }
 

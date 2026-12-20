@@ -2,7 +2,7 @@
 use super::*;
 
 const TARGETS: &str = include_str!("targets.txt");
-const TAG: &str = include_str!("release-tag");
+pub(super) const TAG: &str = include_str!("release-tag");
 
 fn supported(target: &str, suffix: &str) -> bool {
   let variant = match suffix {
