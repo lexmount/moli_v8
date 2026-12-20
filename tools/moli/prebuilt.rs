@@ -47,8 +47,55 @@ pub(super) fn requires_moli_archive() -> bool {
       ))
 }
 
+// Neither option appears in release filenames. Checks change the size of
+// HandleScope, and shared-cage libraries cannot create new isolate groups.
+// Only an explicit archive can supply a custom build of either variant.
+fn check_prebuilt_features(
+  target: &str,
+  archive: Option<&Path>,
+  checks: bool,
+  multi_cage: bool,
+) {
+  let feature = if checks {
+    // Both iOS SDKs require the HandleScope layout verified by check-ios.sh,
+    // including when the archive and binding are supplied as separate files.
+    assert!(
+      !matches!(target, "aarch64-apple-ios" | "aarch64-apple-ios-sim"),
+      "Prebuilt iOS V8 requires v8_enable_v8_checks to be disabled"
+    );
+    "v8_enable_v8_checks"
+  } else if multi_cage {
+    "v8_enable_multi_cage"
+  } else {
+    return;
+  };
+  assert!(
+    archive.is_some_and(|p| p.is_file() || is_remote_url(&p.to_string_lossy())),
+    "{feature} requires V8_FROM_SOURCE=1 or a matching custom archive file \
+     in RUSTY_V8_ARCHIVE. Published V8 archives disable checks and use a \
+     shared cage when pointer compression is enabled."
+  );
+}
+
+fn watch_override(key: &str, path: Option<&Path>) {
+  let path =
+    path.unwrap_or_else(|| panic!("Missing {key} for custom V8 build"));
+  assert!(
+    path.is_absolute() && path.is_file(),
+    "{key} requires an absolute path to an existing file, got {path:?}"
+  );
+  println!("cargo:rerun-if-changed={}", path.display());
+}
+
 pub(super) fn install() -> bool {
   let target = env::var("TARGET").unwrap();
+  let local = env::var_os("RUSTY_V8_ARCHIVE").map(PathBuf::from);
+  check_prebuilt_features(
+    &target,
+    local.as_deref(),
+    env::var_os("CARGO_FEATURE_V8_ENABLE_V8_CHECKS").is_some(),
+    multi_cage_requested(),
+  );
   let features = prebuilt_features_suffix();
   let required = requires_moli_archive();
   if prebuilt_profile() != "release" || !supported(&target, &features) {
@@ -60,7 +107,6 @@ pub(super) fn install() -> bool {
   }
 
   // A directory containing release assets is also usable offline.
-  let local = env::var_os("RUSTY_V8_ARCHIVE").map(PathBuf::from);
   let custom = local
     .as_ref()
     .is_some_and(|p| !p.join("SHA256SUMS").is_file())
@@ -76,11 +122,12 @@ pub(super) fn install() -> bool {
     // Explicit overrides keep the upstream resolver. Cross builds need a
     // complete Moli archive, including the GN-built bridges.
     if required {
+      let binding = env::var_os("RUSTY_V8_SRC_BINDING_PATH").map(PathBuf::from);
+      watch_override("RUSTY_V8_ARCHIVE", local.as_deref());
+      watch_override("RUSTY_V8_SRC_BINDING_PATH", binding.as_deref());
       assert!(
-        local.as_ref().is_some_and(|p| p.is_file())
-          && env::var_os("RUSTY_V8_SRC_BINDING_PATH").is_some()
-          && pinned_archive_sha256().is_some(),
-        "Supply a Moli release directory in RUSTY_V8_ARCHIVE or an archive, its SHA-256 and matching bindings"
+        pinned_archive_sha256().is_some(),
+        "Set RUSTY_V8_ARCHIVE_SHA256 for the custom V8 archive"
       );
     }
     return false;
@@ -154,6 +201,8 @@ pub(super) fn install() -> bool {
 mod tests {
   use super::*;
 
+  const LINUX: &str = "x86_64-unknown-linux-gnu";
+
   #[test]
   fn moli_release_variants() {
     for line in TARGETS.lines() {
@@ -164,6 +213,46 @@ mod tests {
       assert_eq!(supported(target, ""), !compressed, "{target}");
     }
     assert!(!supported("aarch64-apple-ios", "_ptrcomp_sandbox"));
+  }
+
+  #[test]
+  #[should_panic(expected = "v8_enable_v8_checks")]
+  fn published_archives_have_checks_disabled() {
+    check_prebuilt_features(LINUX, None, true, false);
+  }
+
+  #[test]
+  #[should_panic(expected = "v8_enable_v8_checks")]
+  fn ios_override_keeps_the_release_handle_scope_layout() {
+    let file = env::current_exe().unwrap();
+    check_prebuilt_features("aarch64-apple-ios", Some(&file), true, false);
+  }
+
+  #[test]
+  #[should_panic(expected = "v8_enable_multi_cage")]
+  fn offline_directory_cannot_provide_multi_cage() {
+    check_prebuilt_features(LINUX, Some(&env::temp_dir()), false, true);
+  }
+
+  #[test]
+  fn explicit_archives_can_use_custom_features() {
+    let file = env::current_exe().unwrap();
+    check_prebuilt_features(LINUX, Some(&file), true, false);
+    check_prebuilt_features(LINUX, Some(&file), false, true);
+    check_prebuilt_features(LINUX, Some(&env::temp_dir()), false, false);
+  }
+
+  #[test]
+  #[should_panic(expected = "RUSTY_V8_SRC_BINDING_PATH")]
+  fn missing_binding_file_is_rejected() {
+    let missing = env::current_exe().unwrap().join("missing.rs");
+    watch_override("RUSTY_V8_SRC_BINDING_PATH", Some(&missing));
+  }
+
+  #[test]
+  #[should_panic(expected = "RUSTY_V8_ARCHIVE")]
+  fn relative_archive_is_rejected() {
+    watch_override("RUSTY_V8_ARCHIVE", Some(Path::new("Cargo.toml")));
   }
 
   #[test]

@@ -48,6 +48,14 @@ set `RUSTY_V8_ARCHIVE` to its absolute path. Chromium submodules are opt-in.
 The [mobile SDK licenses](moli-licenses) are checked against the pinned
 sources when building the release.
 
+Release archives have V8 checks disabled and use a shared cage on 64-bit
+targets. For `v8_enable_v8_checks` or `v8_enable_multi_cage`, build from
+source or point `RUSTY_V8_ARCHIVE` directly at a matching custom library.
+iOS prebuilt libraries always require `v8_enable_v8_checks` to be disabled.
+For targets that require a Moli archive, supply absolute file paths in
+`RUSTY_V8_ARCHIVE` and `RUSTY_V8_SRC_BINDING_PATH` and set
+`RUSTY_V8_ARCHIVE_SHA256` to the archive's digest.
+
 If the manifest is unavailable, GNU/Linux x86_64 and macOS can use upstream
 compressed archives and compile the bridges locally. The other release targets
 require a Moli archive. A missing or corrupt asset in a published manifest is
