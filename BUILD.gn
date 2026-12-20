@@ -8,14 +8,18 @@ static_library("rusty_v8") {
     "src/crdtp_binding.cc",
     "src/context_ext.cc",
     "src/cpu_profiler_ext.cc",
+    "src/function_ext.cc",
     "src/inspector_client_ext.cc",
     "src/inspector_context_ext.cc",
     "src/inspector_session_ext.cc",
+    "src/isolate_ext.cc",
     "src/locale_ext.cc",
+    "src/message_ext.cc",
     "src/microtasks_scope_ext.cc",
     "src/module_ext.cc",
     "src/object_template_ext.cc",
     "src/script_compiler_ext.cc",
+    "src/shared_array_buffer_ext.cc",
     "src/wasm_ext.cc",
   ]
   deps = [
