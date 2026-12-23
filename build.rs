@@ -11,8 +11,8 @@ use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::io;
+use std::io::BufRead;
 use std::io::Read;
-use std::io::Seek;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
@@ -1100,15 +1100,19 @@ fn artifact_url_candidates(file: &str) -> Vec<String> {
 
 /// Candidate locations for a `RUSTY_V8_ARCHIVE` value. A value naming an
 /// existing directory is searched for the expected artifact filename
-/// (gzipped first, then plain); anything else is used verbatim as a URL or
-/// file path, exactly as before.
-fn archive_urls(archive: &str, gz_name: &str, plain_name: &str) -> Vec<String> {
+/// (Zstandard, gzip, then plain). Other values are literal URLs or paths.
+fn archive_urls(archive: &str, plain_name: &str) -> Vec<String> {
   let path = Path::new(archive);
   if path.is_dir() {
-    vec![
-      path.join(gz_name).to_string_lossy().into_owned(),
-      path.join(plain_name).to_string_lossy().into_owned(),
-    ]
+    [".zst", ".gz", ""]
+      .into_iter()
+      .map(|ext| {
+        path
+          .join(format!("{plain_name}{ext}"))
+          .to_string_lossy()
+          .into_owned()
+      })
+      .collect()
   } else {
     vec![archive.to_string()]
   }
@@ -1392,8 +1396,7 @@ fn write_checksum(path: &Path, checksum: &ArtifactChecksum) {
 
 /// The `RUSTY_V8_ARCHIVE_SHA256` pin for the static lib archive, if set.
 /// The value is the SHA-256 of the archive bytes as fetched or copied,
-/// before decompression -- i.e. what `sha256sum` reports on the `.gz`
-/// release asset, or on the plain file when the source is not gzipped.
+/// before decompression, including any Zstandard or gzip framing.
 /// A set-but-empty variable counts as unset, like the boolean toggles.
 fn pinned_archive_sha256() -> Option<String> {
   let value = env::var("RUSTY_V8_ARCHIVE_SHA256").ok()?;
@@ -1757,7 +1760,7 @@ fn download_static_lib_binaries() {
   // candidate URLs, not for explicit overrides.
   let (urls, cache_key) =
     if let Ok(custom_archive) = env::var("RUSTY_V8_ARCHIVE") {
-      (archive_urls(&custom_archive, &gz_name, &lib_name), None)
+      (archive_urls(&custom_archive, &lib_name), None)
     } else {
       (
         artifact_url_candidates(&gz_name),
@@ -1774,7 +1777,7 @@ fn download_static_lib_binaries() {
   );
 }
 
-fn decompress_to_writer<R, W>(input: &mut R, output: &mut W) -> io::Result<()>
+fn decompress_gzip<R, W>(input: &mut R, output: &mut W) -> io::Result<()>
 where
   R: Read,
   W: Write,
@@ -1848,34 +1851,41 @@ fn copy_archive(url: &str, filename: &Path) -> Result<(), String> {
 }
 
 fn copy_archive_to(url: &str, dst_path: &Path) -> Result<(), String> {
-  let mut src = fs::File::open(url)
+  let src = fs::File::open(url)
     .map_err(|e| format!("failed to open source archive {url}: {e}"))?;
   let mut dst = fs::File::create(dst_path)
     .map_err(|e| format!("failed to create {}: {e}", dst_path.display()))?;
 
-  // Allow both GZIP and non-GZIP downloads
-  let mut header = [0; 2];
-  src
-    .read_exact(&mut header)
-    .map_err(|e| format!("failed to read source archive {url}: {e}"))?;
-  src
-    .seek(io::SeekFrom::Start(0))
-    .map_err(|e| format!("failed to seek source archive {url}: {e}"))?;
-  if header == [0x1f, 0x8b] {
-    println!("Detected GZIP archive: {url}");
-    decompress_to_writer(&mut src, &mut dst).map_err(|e| {
-      format!(
-        "failed to decompress {url} into {}: {e}",
-        dst_path.display()
-      )
-    })?;
-  } else {
-    println!("Not a GZIP archive: {url}");
-    io::copy(&mut src, &mut dst).map_err(|e| {
-      format!("failed to copy {url} to {}: {e}", dst_path.display())
-    })?;
+  copy_artifact(io::BufReader::new(src), &mut dst).map_err(|e| {
+    format!("failed to unpack {url} into {}: {e}", dst_path.display())
+  })
+}
+
+// Cache and temporary filenames need not have the original extension.
+fn copy_artifact(
+  mut src: impl BufRead,
+  dst: &mut impl Write,
+) -> io::Result<()> {
+  match src.fill_buf()? {
+    [0x28, 0xb5, 0x2f, 0xfd, ..] => {
+      let mut decoder = ruzstd::decoding::StreamingDecoder::new(src)
+        .map_err(io::Error::other)?;
+      io::copy(&mut decoder, dst)?;
+      let (mut input, frame) = decoder.into_parts();
+      if let Some(expected) = frame.get_checksum_from_data()
+        && frame.get_calculated_checksum() != Some(expected)
+      {
+        return Err(io::Error::other("Zstandard checksum mismatch"));
+      }
+      if !input.fill_buf()?.is_empty() {
+        return Err(io::Error::other("Trailing data after Zstandard frame"));
+      }
+      Ok(())
+    }
+    [0x1f, 0x8b, ..] => decompress_gzip(&mut src, dst),
+    [] | [_] => Err(io::Error::other("Incomplete artifact")),
+    _ => io::copy(&mut src, dst).map(|_| ()),
   }
-  Ok(())
 }
 
 fn inspector_archive_uses_custom_libcxx() -> bool {
@@ -2562,28 +2572,48 @@ edge [fontsize=10]
   }
 
   #[test]
+  fn copies_release_archives_by_magic() {
+    // The same small input compressed with zstd -19 and gzip -n.
+    let plain = b"!<arch>\nV8-test";
+    let zstd =
+      b"\x28\xb5\x2f\xfd\x04\x68\x79\x00\x00!<arch>\nV8-test\x5b\xe8\x99\x10";
+    let gzip = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03\x53\xb4\x49\x2c\x4a\xce\
+                 \xb0\xe3\x0a\xb3\xd0\x2d\x49\x2d\x2e\x01\x00\x65\x8f\xa9\x68\x0f\x00\x00\x00";
+    for input in [plain.as_slice(), zstd, gzip] {
+      let mut output = Vec::new();
+      copy_artifact(input, &mut output).unwrap();
+      assert_eq!(output, plain);
+    }
+    let mut broken = *zstd;
+    *broken.last_mut().unwrap() ^= 1;
+    assert!(copy_artifact(broken.as_slice(), &mut io::sink()).is_err());
+    assert!(copy_artifact(&zstd[..12], &mut io::sink()).is_err());
+    let trailing = [zstd.as_slice(), b"!"].concat();
+    assert!(copy_artifact(trailing.as_slice(), &mut io::sink()).is_err());
+  }
+
+  #[test]
   fn test_archive_urls_file() {
     // A non-directory value is used verbatim, whether it exists or not.
     assert_eq!(
-      archive_urls("/path/to/custom_archive.a.gz", "lib.a.gz", "lib.a"),
+      archive_urls("/path/to/custom_archive.a.gz", "lib.a"),
       vec!["/path/to/custom_archive.a.gz".to_string()]
     );
     assert_eq!(
-      archive_urls("https://ex.com/lib.a.gz", "lib.a.gz", "lib.a"),
+      archive_urls("https://ex.com/lib.a.gz", "lib.a"),
       vec!["https://ex.com/lib.a.gz".to_string()]
     );
   }
 
   #[test]
   fn test_archive_urls_directory() {
-    // A directory is searched for the expected artifact filename, gzipped
-    // first, then plain.
     let dir = env::temp_dir()
       .join(format!("rusty_v8_archive_dir_{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     assert_eq!(
-      archive_urls(dir.to_str().unwrap(), "lib.a.gz", "lib.a"),
+      archive_urls(dir.to_str().unwrap(), "lib.a"),
       vec![
+        dir.join("lib.a.zst").to_string_lossy().into_owned(),
         dir.join("lib.a.gz").to_string_lossy().into_owned(),
         dir.join("lib.a").to_string_lossy().into_owned(),
       ]

@@ -16,21 +16,30 @@ fn supported(target: &str, suffix: &str) -> bool {
   })
 }
 
-fn checksum<'a>(manifest: &'a str, name: &str) -> &'a str {
+fn checksum<'a>(manifest: &'a str, name: &str) -> Option<&'a str> {
   let mut matches = manifest.lines().filter_map(|line| {
     let (digest, file) = line.split_once("  ")?;
     (file == name).then_some(digest)
   });
-  let digest = matches
-    .next()
-    .unwrap_or_else(|| panic!("Missing {name} in SHA256SUMS"));
+  let digest = matches.next()?;
   assert!(
     matches.next().is_none()
       && digest.len() == 64
       && digest.bytes().all(|b| b.is_ascii_hexdigit()),
     "Invalid SHA256SUMS entry for {name}"
   );
-  digest
+  Some(digest)
+}
+
+// Select from the manifest before fetching. Older tags only published gzip.
+fn release_archive<'a>(manifest: &'a str, library: &str) -> (String, &'a str) {
+  for ext in ["zst", "gz"] {
+    let name = format!("{library}.{ext}");
+    if let Some(digest) = checksum(manifest, &name) {
+      return (name, digest);
+    }
+  }
+  panic!("Missing archive for {library} in SHA256SUMS");
 }
 
 pub(super) fn requires_moli_archive() -> bool {
@@ -166,8 +175,9 @@ pub(super) fn install() -> bool {
   let sums = fs::read_to_string(manifest).expect("read Moli V8 SHA256SUMS");
   let suffix = format!("{features}_release_{target}");
   let binding = format!("src_binding{suffix}.rs");
-  let archive = format!("{}.gz", static_lib_name(&suffix));
-  let digest = checksum(&sums, &archive);
+  let (archive, digest) = release_archive(&sums, &static_lib_name(&suffix));
+  let binding_digest = checksum(&sums, &binding)
+    .unwrap_or_else(|| panic!("Missing {binding} in SHA256SUMS"));
   if let Some(pin) = pinned_archive_sha256() {
     assert!(
       pin.eq_ignore_ascii_case(digest),
@@ -179,7 +189,7 @@ pub(super) fn install() -> bool {
     &[url(&binding)],
     &binding_path,
     Some(&format!("{tag}/{binding}")),
-    Some(checksum(&sums, &binding)),
+    Some(binding_digest),
   );
   println!(
     "cargo:rustc-env=RUSTY_V8_SRC_BINDING_PATH={}",
@@ -259,7 +269,33 @@ mod tests {
   fn exact_filename() {
     let hash = "a".repeat(64);
     let sums = format!("{}  file.gz\n{hash}  file\n", "f".repeat(64));
-    assert_eq!(checksum(&sums, "file"), hash);
+    assert_eq!(checksum(&sums, "file"), Some(hash.as_str()));
+  }
+
+  #[test]
+  fn prefer_zstd_in_release_manifest() {
+    let gzip = "a".repeat(64);
+    let zstd = "b".repeat(64);
+    for lib in ["librusty_v8.a", "rusty_v8.lib"] {
+      let old = format!("{gzip}  {lib}.gz\n");
+      let new = format!("{zstd}  {lib}.zst\n");
+      assert_eq!(
+        release_archive(&old, lib),
+        (format!("{lib}.gz"), gzip.as_str())
+      );
+      for sums in [&new, &format!("{old}{new}")] {
+        assert_eq!(
+          release_archive(sums, lib),
+          (format!("{lib}.zst"), zstd.as_str())
+        );
+      }
+    }
+  }
+
+  #[test]
+  #[should_panic(expected = "Invalid SHA256SUMS")]
+  fn invalid_zstd_entry_cannot_downgrade_to_gzip() {
+    release_archive(&format!("{}  x.gz\nbad  x.zst\n", "a".repeat(64)), "x");
   }
 
   #[test]

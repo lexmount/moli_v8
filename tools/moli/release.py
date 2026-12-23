@@ -26,9 +26,9 @@ def assets(config):
     stem = f"{suffix}_release_{target}"
     yield f"src_binding{stem}.rs"
     if target.endswith("-windows-msvc"):
-        yield f"rusty_v8{stem}.lib.gz"
+        yield f"rusty_v8{stem}.lib.zst"
     else:
-        yield f"librusty_v8{stem}.a.gz"
+        yield f"librusty_v8{stem}.a.zst"
 
 
 def verify(folder):
