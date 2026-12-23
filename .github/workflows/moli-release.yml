@@ -73,6 +73,7 @@ jobs:
             echo "RUSTY_V8_BINDGEN_RESOURCE_DIR=$(clang-21 -print-resource-dir)" >> "$GITHUB_ENV"
           fi
           case "$TARGET" in
+            x86_64-unknown-linux-gnu) sudo apt-get install -y icu-devtools ;;
             armv7-*) sudo apt-get install -y g++-arm-linux-gnueabihf libc6-i386 lib32gcc-s1 ;;
             aarch64-unknown-linux-gnu)
               sudo apt-get install -y g++-aarch64-linux-gnu
