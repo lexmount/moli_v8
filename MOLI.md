@@ -10,9 +10,10 @@ The `Moli-Commit` trailers identify the original changes in `lexmount/moli`.
 [The release workflow](.github/workflows/moli-release.yml) uses
 [`targets.txt`](tools/moli/targets.txt) as the list of supported Rust triples,
 GitHub runners and pointer compression variants. It builds the static library
-with GN, generates Rust bindings and publishes both files using the upstream
-rusty_v8 names. OHOS uses an ARM64 musl build with DrumBrake and an OHOS asset
-name. The iOS device and simulator artifacts are separate.
+with GN and publishes it as `.a.zst` or `.lib.zst` alongside the generated
+Rust bindings. Packaging requires the `zstd` command.
+OHOS uses an ARM64 musl build with DrumBrake and an OHOS asset name. The iOS
+device and simulator artifacts are separate.
 
 We follow the [pinned V8 defaults](https://github.com/denoland/v8/blob/297f7771e10071f09a77a53b3d1955957e4ceca5/gni/v8.gni#L354-L358)
 for pointer compression. All x86_64 and aarch64 releases use the shared
@@ -42,7 +43,11 @@ release is available.
 
 ## Using the archives
 
-Cargo verifies the checksums of the archive and bindings before using them.
+Cargo verifies the compressed archive and bindings against `SHA256SUMS`.
+The build script streams decompression in Rust, so consumers need no
+external Zstandard tools. Older releases with only a gzip entry in
+`SHA256SUMS` remain usable. A failed download or checksum check on a
+listed Zstandard archive fails the build.
 For offline builds put those two files and `SHA256SUMS` in a directory and
 set `RUSTY_V8_ARCHIVE` to its absolute path. Chromium submodules are opt-in.
 The [mobile SDK licenses](moli-licenses) are checked against the pinned

@@ -64,7 +64,7 @@ jobs:
           curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor | sudo tee /usr/share/keyrings/llvm.gpg >/dev/null
           echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-21 main" | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libclang-21-dev clang-21 lld-21
+          sudo apt-get install -y --no-install-recommends libclang-21-dev clang-21 lld-21 zstd
           # Bindgen also invokes a clang driver to discover system headers.
           # Mixing its builtins with another LLVM version hides libc's stdint.h.
           echo "LIBCLANG_PATH=/usr/lib/llvm-21/lib" >> "$GITHUB_ENV"
@@ -79,6 +79,9 @@ jobs:
               echo "RUSTY_V8_GLIBC_PREFIX=/usr/aarch64-linux-gnu" >> "$GITHUB_ENV"
               ;;
           esac
+      - name: Ensure Zstandard is available on macOS
+        if: runner.os == 'macOS'
+        run: command -v zstd || brew install zstd
       - name: Install macOS libclang
         if: runner.os == 'macOS' && !contains(matrix.target, '-ios')
         run: |
@@ -86,9 +89,13 @@ jobs:
           echo "LIBCLANG_PATH=$(brew --prefix llvm@21)/lib" >> "$GITHUB_ENV"
       - name: Build V8 and generate bindings
         run: tools/moli/build.sh "$TARGET"
-      - name: Test native Linux release
+      - name: Test the packaged Linux library through Cargo
         if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: V8_FROM_SOURCE=1 cargo test --locked --release --target "$TARGET" --features v8_enable_pointer_compression --test slots -- --test-threads=1
+        run: |
+          (cd dist && sha256sum *.zst *.rs > SHA256SUMS)
+          RUSTY_V8_ARCHIVE="$PWD/dist" cargo test --locked --release --target "$TARGET" \
+            --features v8_enable_pointer_compression --test build --test slots -- --test-threads=1
+          rm dist/SHA256SUMS
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: v8-${{ matrix.target }}
@@ -114,7 +121,7 @@ jobs:
       - name: Verify the full release before publishing
         run: |
           python3 tools/moli/release.py --verify dist
-          (cd dist && gzip -t ./*.gz && sha256sum --check SHA256SUMS)
+          (cd dist && zstd -qt ./*.zst && sha256sum --check SHA256SUMS)
       - name: Publish binaries and Rust bindings
         env:
           GH_TOKEN: ${{ github.token }}

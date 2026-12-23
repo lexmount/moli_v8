@@ -103,5 +103,5 @@ name=librusty_v8
 ext=a
 if [[ $target == *-windows-msvc ]]; then name=rusty_v8; ext=lib; fi
 base="${suffix}_release_$target"
-gzip -9nc "$gn/obj/$name.$ext" > "dist/$name$base.$ext.gz"
+zstd -q --single-thread -19 -f "$gn/obj/$name.$ext" -o "dist/$name$base.$ext.zst"
 cp "$gn/src_binding.rs" "dist/src_binding$base.rs"
