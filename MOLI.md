@@ -26,11 +26,15 @@ Windows keeps the host CRT allocator, Android links outside GN without malloc
 wrapping, and OHOS uses musl without the glibc IFUNC headers. The V8 sandbox
 stays disabled because Moli passes Rust-owned buffers to V8.
 
-The GNU/Linux x86_64 release build uses `icu-devtools` to remove legacy
-`.cnv` tables from the embedded ICU data. Moli decodes documents and
-TextDecoder input with `encoding_rs`. The build verifies the remaining
-resource names and the data embedded by GN. Embedders calling ICU converters
-directly should supply their own conversion data.
+The release workflow prepares Chromium's common, Android and iOS ICU
+packages once on Linux. It removes the legacy `.cnv` tables because Moli
+uses `encoding_rs` for documents and TextDecoder. Each target checks that
+its static library embeds the matching filtered package. Embedders calling
+these ICU converters directly should supply their own conversion data.
+
+Local release builds need `icupkg` (Debian's `icu-devtools`) on PATH, or
+`MOLI_ICU_DATA_DIR` pointing to the output of `tools/moli/prepare-icu.sh DIR`
+generated from the same pinned ICU checkout.
 
 To publish a revision, update [`release-tag`](tools/moli/release-tag) with a
 fresh `moli-<version>-r<number>` tag and commit it on this branch. Start the

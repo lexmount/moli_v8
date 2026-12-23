@@ -28,6 +28,18 @@ jobs:
           g++ "${flags[@]}" src/*_ext.cc
           g++ "${flags[@]}" -DV8_COMPRESS_POINTERS -DV8_COMPRESS_POINTERS_IN_SHARED_CAGE \
             -DV8_31BIT_SMIS_ON_64BIT_ARCH src/*_ext.cc
+      - name: Prepare the shared ICU packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends icu-devtools
+          git submodule update --init --checkout --depth 1 -- third_party/icu
+          tools/moli/prepare-icu.sh target/moli-icu
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: moli-icu
+          path: target/moli-icu/
+          if-no-files-found: error
+          retention-days: 7
 
   build:
     needs: plan
@@ -73,7 +85,6 @@ jobs:
             echo "RUSTY_V8_BINDGEN_RESOURCE_DIR=$(clang-21 -print-resource-dir)" >> "$GITHUB_ENV"
           fi
           case "$TARGET" in
-            x86_64-unknown-linux-gnu) sudo apt-get install -y icu-devtools ;;
             armv7-*) sudo apt-get install -y g++-arm-linux-gnueabihf libc6-i386 lib32gcc-s1 ;;
             aarch64-unknown-linux-gnu)
               sudo apt-get install -y g++-aarch64-linux-gnu
@@ -88,7 +99,13 @@ jobs:
         run: |
           brew install llvm@21
           echo "LIBCLANG_PATH=$(brew --prefix llvm@21)/lib" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: moli-icu
+          path: target/moli-icu
       - name: Build V8 and generate bindings
+        env:
+          MOLI_ICU_DATA_DIR: target/moli-icu
         run: tools/moli/build.sh "$TARGET"
       - name: Test the packaged Linux library through Cargo
         if: matrix.target == 'x86_64-unknown-linux-gnu'
