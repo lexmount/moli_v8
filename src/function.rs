@@ -507,6 +507,26 @@ impl<'s> PropertyCallbackArguments<'s> {
 
 pub type FunctionCallback = unsafe extern "C" fn(*const FunctionCallbackInfo);
 
+// Keep a distinct C entry point for each callback while sharing the scope
+// setup and teardown across all the embedder's Web API functions.
+// SAFETY: info must belong to the current V8 function callback.
+#[inline(never)]
+unsafe fn invoke_function_callback(
+  info: &FunctionCallbackInfo,
+  callback: for<'s, 'i> fn(
+    &mut PinScope<'s, 'i>,
+    FunctionCallbackArguments<'s>,
+    ReturnValue<'s, Value>,
+  ),
+) {
+  let parts = info.get_parts();
+  let scope = std::pin::pin!(unsafe { CallbackScope::new(&parts) });
+  let mut scope = scope.init();
+  let args =
+    FunctionCallbackArguments::from_function_callback_info_parts(info, &parts);
+  callback(&mut scope, args, parts.return_value);
+}
+
 impl<F> MapFnFrom<F> for FunctionCallback
 where
   F: UnitType
@@ -518,12 +538,12 @@ where
 {
   fn mapping() -> Self {
     let f = |info: *const FunctionCallbackInfo| {
-      let info = unsafe { &*info };
-      let scope = std::pin::pin!(unsafe { CallbackScope::new(info) });
-      let mut scope = scope.init();
-      let args = FunctionCallbackArguments::from_function_callback_info(info);
-      let rv = ReturnValue::from_function_callback_info(info);
-      (F::get())(&mut scope, args, rv);
+      // SAFETY: V8 supplies the callback info for this invocation.
+      unsafe {
+        invoke_function_callback(&*info, |scope, args, rv| {
+          (F::get())(scope, args, rv)
+        })
+      }
     };
     f.to_c_fn()
   }
