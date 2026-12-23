@@ -65,21 +65,20 @@ cmp LICENSE moli-licenses/rusty_v8
 for file in v8/LICENSE*; do cmp "$file" "moli-licenses/${file##*/}"; done
 for lib in libc++ libc++abi; do cmp "third_party/$lib/src/LICENSE.TXT" "moli-licenses/$lib"; done
 
-# Moli handles web encodings with encoding_rs. Keep V8's Intl data, including
-# names and locale fallback, but omit the legacy conversion tables.
-if [[ $target == x86_64-unknown-linux-gnu ]]; then
-    data=third_party/icu/common/icudtl.dat
-    # Chromium already ships a subset with missing resource dependencies.
-    # Check the exact remaining inventory instead of requiring a full CLDR tree.
-    icupkg=(/usr/sbin/icupkg --auto_toc_prefix --ignore-deps)
-    "${icupkg[@]}" -l "$data" > "$work/icu-original.txt"
-    "${icupkg[@]}" -r '*.cnv' "$data" "$work/icudtl.dat"
-    "${icupkg[@]}" -l "$work/icudtl.dat" > "$work/icu-filtered.txt"
-    grep -v '\.cnv$' "$work/icu-original.txt" | diff -u - "$work/icu-filtered.txt"
-    cp -p "$data" "$work/icu-original.dat"
-    trap 'mv "$work/icu-original.dat" "$data"' EXIT
-    cp "$work/icudtl.dat" "$data"
+# Match third_party/icu/BUILD.gn. Moli decodes web inputs with encoding_rs.
+case "$target" in
+    *-android) icu=android ;;
+    *-apple-ios*) icu=ios ;;
+    *) icu=common ;;
+esac
+if [[ -z ${MOLI_ICU_DATA_DIR:-} ]]; then
+    MOLI_ICU_DATA_DIR="$work/icu"
+    tools/moli/prepare-icu.sh "$MOLI_ICU_DATA_DIR"
 fi
+data="third_party/icu/$icu/icudtl.dat"
+cp -p "$data" "$work/icu-original.dat"
+trap 'mv "$work/icu-original.dat" "$data"' EXIT
+cp "$MOLI_ICU_DATA_DIR/$icu/icudtl.dat" "$data"
 
 # GN builds the bridges with V8's C++ ABI. Cargo also emits the matching bindings.
 args=(--locked --release --target "$cargo_target")
@@ -91,9 +90,6 @@ gn="target/$cargo_target/release/gn_out"
 grep -Eq "^v8_enable_pointer_compression = ${compressed}[[:space:]]*$" "$gn/args.gn"
 case "$target" in
     x86_64-unknown-linux-gnu)
-        ar p "$gn/obj/librusty_v8.a" icudtl_dat.o > "$work/icudtl_dat.o"
-        objcopy --dump-section .rodata="$work/embedded.dat" "$work/icudtl_dat.o"
-        cmp "$work/icudtl.dat" "$work/embedded.dat"
         # Check the shipped sampler even on hosts that expose tsc_freq_khz.
         ar p "$gn/obj/librusty_v8.a" sampler.o > "$work/sampler.o"
         caller=$(objdump -drC "$work/sampler.o" | awk '
@@ -121,6 +117,17 @@ esac
 name=librusty_v8
 ext=a
 if [[ $target == *-windows-msvc ]]; then name=rusty_v8; ext=lib; fi
+# GN embeds the data verbatim in ELF, Mach-O and COFF objects.
+python3 - "$gn/obj/$name.$ext" "$data" <<'PYTHON'
+import mmap
+import pathlib
+import sys
+
+library, data = map(pathlib.Path, sys.argv[1:])
+with library.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as archive:
+    if archive.find(data.read_bytes()) < 0:
+        sys.exit(f"{library} does not contain the filtered {data}")
+PYTHON
 base="${suffix}_release_$target"
 gzip -9nc "$gn/obj/$name.$ext" > "dist/$name$base.$ext.gz"
 cp "$gn/src_binding.rs" "dist/src_binding$base.rs"
