@@ -11705,6 +11705,23 @@ fn compiled_wasm_module() {
 }
 
 #[test]
+fn bound_function_target() {
+  let _setup_guard = setup::parallel_test();
+  let isolate = &mut v8::Isolate::new(Default::default());
+  v8::scope!(let scope, isolate);
+  let context = v8::Context::new(scope, Default::default());
+  let scope = &mut v8::ContextScope::new(scope, context);
+  let target: v8::Local<v8::Function> = eval(scope, "function f() {} f")
+    .unwrap()
+    .try_into()
+    .unwrap();
+  let bound: v8::Local<v8::Function> =
+    eval(scope, "f.bind(null)").unwrap().try_into().unwrap();
+  assert!(target.get_bound_function(scope).is_undefined());
+  assert!(bound.get_bound_function(scope).strict_equals(target.into()));
+}
+
+#[test]
 fn function_names() {
   let _setup_guard = setup::parallel_test();
 
