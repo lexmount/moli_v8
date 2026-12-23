@@ -4330,6 +4330,52 @@ fn function_builder_raw() {
 }
 
 #[test]
+fn nested_function_callbacks_keep_separate_arguments_and_results() {
+  let _setup_guard = setup::parallel_test();
+  let isolate = &mut v8::Isolate::new(Default::default());
+  v8::scope!(let scope, isolate);
+  let context = v8::Context::new(scope, Default::default());
+  let scope = &mut v8::ContextScope::new(scope, context);
+
+  fn inner(
+    _: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+  ) {
+    assert_eq!(args.length(), 0);
+    rv.set_bool(args.data().is_true());
+  }
+
+  fn outer<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+  ) {
+    let func = v8::Local::<v8::Function>::try_from(args.data()).unwrap();
+    let result = func.call(scope, args.this().into(), &[]).unwrap();
+    assert!(result.is_true());
+    assert!(rv.get(scope).is_undefined());
+    assert!(args.data().is_function());
+    assert_eq!(args.length(), 1);
+    rv.set(args.get(0));
+  }
+
+  let flag = v8::Boolean::new(scope, true);
+  let first = v8::Function::builder(inner)
+    .data(flag.into())
+    .build(scope)
+    .unwrap();
+  let second = v8::Function::builder(outer)
+    .data(first.into())
+    .build(scope)
+    .unwrap();
+  let recv = context.global(scope);
+  let arg = v8::Object::new(scope);
+  let value = second.call(scope, recv.into(), &[arg.into()]).unwrap();
+  assert!(value.strict_equals(arg.into()));
+}
+
+#[test]
 fn function_callback_info_parts() {
   let _setup_guard = setup::parallel_test();
   let isolate = &mut v8::Isolate::new(Default::default());
