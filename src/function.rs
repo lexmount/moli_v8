@@ -1,3 +1,4 @@
+use std::cell::UnsafeCell;
 use std::convert::TryFrom;
 use std::marker::PhantomData;
 use std::mem::MaybeUninit;
@@ -95,7 +96,7 @@ unsafe extern "C" {
   -> int;
   fn v8__FunctionCallbackInfo__GetReturnValue(
     this: *const FunctionCallbackInfo,
-  ) -> usize;
+  ) -> *mut usize;
 
   fn v8__PropertyCallbackInfo__GetIsolate(
     this: *const RawPropertyCallbackInfo,
@@ -108,7 +109,7 @@ unsafe extern "C" {
   ) -> *const Object;
   fn v8__PropertyCallbackInfo__GetReturnValue(
     this: *const RawPropertyCallbackInfo,
-  ) -> usize;
+  ) -> *mut usize;
   fn v8__PropertyCallbackInfo__ShouldThrowOnError(
     this: *const RawPropertyCallbackInfo,
   ) -> bool;
@@ -157,13 +158,13 @@ pub enum SideEffectType {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-struct RawReturnValue(usize);
+struct RawReturnValue(*mut usize);
 
 #[repr(C)]
 #[derive(Debug)]
 struct RawFunctionCallbackInfoParts {
   isolate: *mut RealIsolate,
-  return_value: usize,
+  return_value: *mut std::ffi::c_void,
   data: *const Value,
   length: int,
 }
@@ -276,9 +277,12 @@ where
 /// class provides access to information about the context of the call,
 /// including the receiver, the number and values of arguments, and
 /// the holder of the function.
+// V8 writes the return slot in the callback frame through a const reference.
+// Without UnsafeCell Rust can mark the frame readonly, losing the write when
+// GetReturnValue and Set are inlined together.
 #[repr(C)]
 #[derive(Debug)]
-pub struct FunctionCallbackInfo(*mut Opaque);
+pub struct FunctionCallbackInfo(UnsafeCell<*mut Opaque>);
 
 /// Values commonly needed at the start of a function callback.
 ///
@@ -307,7 +311,9 @@ impl FunctionCallbackInfo {
     let raw = unsafe { v8__FunctionCallbackInfo__GetParts(self) };
     FunctionCallbackInfoParts {
       isolate: UnsafeRawIsolatePtr::from_real_ptr(raw.isolate),
-      return_value: ReturnValue::from_raw(RawReturnValue(raw.return_value)),
+      return_value: ReturnValue::from_raw(RawReturnValue(
+        raw.return_value.cast(),
+      )),
       data: unsafe {
         Local::from_non_null(NonNull::new_unchecked(raw.data as *mut Value))
       },
@@ -362,9 +368,10 @@ impl FunctionCallbackInfo {
   }
 }
 
+// Like FunctionCallbackInfo, this frame contains a mutable return slot.
 #[repr(C)]
 #[derive(Debug)]
-struct RawPropertyCallbackInfo(*mut Opaque);
+struct RawPropertyCallbackInfo(UnsafeCell<*mut Opaque>);
 
 /// The information passed to a property callback about the context
 /// of the property access.

@@ -1,5 +1,13 @@
 # Copyright 2018-2019 the Deno authors. All rights reserved. MIT license.
 import("//build/config/host_byteorder.gni")
+import("//build/toolchain/toolchain.gni")
+
+declare_args() {
+  # Build the optional ABI only. The process owner must activate it at runtime.
+  moli_build_pa_thread_cache = false
+  # Keep V8 native and emit ThinLTO bitcode for the Rust-facing sources.
+  moli_bindings_thinlto = false
+}
 
 static_library("rusty_v8") {
   complete_static_lib = true
@@ -32,6 +40,15 @@ static_library("rusty_v8") {
     # reach us through //v8:v8.
     "//v8:v8_internal_headers",
   ]
+  if (moli_build_pa_thread_cache) {
+    # Separate from V8's shared pointer cage. ARMv7 uses 32-bit pointers.
+    assert(!is_component_build && (is_mac || is_win || (is_linux && !use_musl)),
+           "The PA bridge requires a standalone desktop malloc shim")
+    sources += [ "src/partition_alloc_thread_cache.cc" ]
+    # This group exports allocator_core, allocator_shim and the generated
+    # buildflags of the exact same PA build as //v8:v8_internal_headers.
+    deps += [ "//third_party/partition_alloc/src/partition_alloc" ]
+  }
   configs -= [
     "//build/config/compiler:default_init_stack_vars",
     "//build/config/compiler:thin_archive",
@@ -45,6 +62,20 @@ config("rusty_v8_config") {
     "//v8:toolchain",
     "//v8:features",
   ]
+  if (moli_bindings_thinlto) {
+    assert(is_clang)
+    cflags_cc = [ "-flto=thin" ]
+    if (use_musl && current_toolchain == default_toolchain) {
+      # The OHOS release uses a musl sysroot. Chromium still puts the GNU
+      # triple in cflags. Match the Rust app's LLVM triple in the bridge.
+      assert(current_cpu == "arm64")
+      cflags_cc += [ "--target=aarch64-unknown-linux-ohos" ]
+    }
+    if (current_cpu == "x64" && !is_apple) {
+      # Rust's x86-64 baseline lacks Chromium's SSE3 requirement.
+      cflags_cc += [ "-mno-sse3" ]
+    }
+  }
   cflags = []
   if (is_win) {
     # The `/Zl` ("omit default library name") flag makes the compiler produce

@@ -1,0 +1,235 @@
+name: Build Moli V8 from source
+
+on:
+  pull_request:
+    branches: [moli-158.1.0]
+    paths:
+      - .github/workflows/moli-bindings.yml
+      - .github/workflows/moli-release.yml
+      - tools/prepare_moli_v8.sh
+      - patches/**
+      - moli-licenses/**
+      - v8
+      - build
+      - third_party/**
+      - Cargo.toml
+      - Cargo.lock
+      - BUILD.gn
+      - build.rs
+      - src/**
+      - tools/moli/**
+      - tests/test_callback_return_slots.rs
+      - examples/pa_thread_cache.rs
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v8-source-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - id: plan
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "$(cat tools/moli/release-tag)"
+          fi
+          echo "matrix=$(python3 tools/moli/release.py)" >> "$GITHUB_OUTPUT"
+      - name: Check the Moli bridges before building Chromium dependencies
+        run: |
+          flags=(-std=c++23 -fsyntax-only -I. -Igen/include -DMOLI_V8_IN_TREE
+                 -DV8_DEPRECATION_WARNINGS -Werror=deprecated-declarations)
+          g++ "${flags[@]}" src/*_ext.cc
+          g++ "${flags[@]}" -DV8_COMPRESS_POINTERS -DV8_COMPRESS_POINTERS_IN_SHARED_CAGE \
+            -DV8_31BIT_SMIS_ON_64BIT_ARCH src/*_ext.cc
+      - name: Prepare the shared ICU packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends icu-devtools
+          git submodule update --init --checkout --depth 1 -- third_party/icu
+          tools/moli/prepare-icu.sh target/moli-icu
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: moli-icu
+          path: target/moli-icu/
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    needs: plan
+    name: V8 / ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      RUSTUP_TOOLCHAIN: "1.100.0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - run: |
+          git config --global core.symlinks true
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Install LLVM and Linux target headers
+        if: runner.os == 'Linux'
+        run: |
+          . /etc/os-release
+          curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor | sudo tee /usr/share/keyrings/llvm.gpg >/dev/null
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-23 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-23 libclang-23-dev llvm-23 lld-23 zstd libglib2.0-dev
+          echo "MOLI_LLVM=/usr/lib/llvm-23" >> "$GITHUB_ENV"
+          echo "LIBCLANG_PATH=/usr/lib/llvm-23/lib" >> "$GITHUB_ENV"
+          if [[ $TARGET == *-linux-gnu ]]; then
+            echo "CLANG_PATH=/usr/lib/llvm-23/bin/clang" >> "$GITHUB_ENV"
+            echo "RUSTY_V8_BINDGEN_RESOURCE_DIR=$(clang-23 -print-resource-dir)" >> "$GITHUB_ENV"
+          fi
+          case "$TARGET" in
+            armv7-*) sudo apt-get install -y g++-arm-linux-gnueabihf libc6-i386 lib32gcc-s1 qemu-user ;;
+            aarch64-unknown-linux-gnu)
+              sudo apt-get install -y g++-aarch64-linux-gnu
+              echo "RUSTY_V8_GLIBC_PREFIX=/usr/aarch64-linux-gnu" >> "$GITHUB_ENV"
+              ;;
+          esac
+      - name: Install LLVM on Apple Silicon and Windows x64 hosts
+        if: runner.os != 'Linux'
+        run: |
+          if [[ $RUNNER_OS == macOS ]]; then
+            command -v zstd || brew install zstd
+            name=LLVM-23.1.5-macOS-ARM64.tar.xz
+            hash=aba592b4a15e8f90c634c5367b51ec8418b8bcd2829865db331a17dc9418dcff
+          else
+            command -v zstd || choco install zstandard -y
+            name=clang%2Bllvm-23.1.5-x86_64-pc-windows-msvc.tar.xz
+            hash=62fdada7f6fa2b73856486dfbbdba3d2c1882991621615bcb55c60207611c6d4
+          fi
+          cd "$RUNNER_TEMP"
+          curl --retry 3 -fsSL "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.5/$name" -o llvm.tar.xz
+          python3 - "$hash" <<'PY'
+          import hashlib, sys
+          with open("llvm.tar.xz", "rb") as archive:
+              if hashlib.file_digest(archive, "sha256").hexdigest() != sys.argv[1]:
+                  sys.exit("LLVM archive digest mismatch")
+          PY
+          mkdir llvm
+          tar -xJf llvm.tar.xz --strip-components=1 -C llvm
+          rm llvm.tar.xz
+          echo "MOLI_LLVM=$RUNNER_TEMP/llvm" >> "$GITHUB_ENV"
+          if [[ $RUNNER_OS == macOS && $TARGET == *-apple-darwin ]]; then
+            echo "LIBCLANG_PATH=$RUNNER_TEMP/llvm/lib" >> "$GITHUB_ENV"
+          fi
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: moli-icu
+          path: target/moli-icu
+      - name: Build the complete V8 archive and generate Rust bindings
+        env:
+          MOLI_ICU_DATA_DIR: target/moli-icu
+        run: tools/moli/build.sh "$TARGET"
+      - name: Run the 32-bit glibc allocator under QEMU
+        if: matrix.target == 'armv7-unknown-linux-gnueabihf'
+        env:
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER: arm-linux-gnueabihf-gcc
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUNNER: qemu-arm -cpu cortex-a7 -L /usr/arm-linux-gnueabihf
+        run: |
+          export RUSTY_V8_ARCHIVE="$PWD/target/moli-$TARGET/dist"
+          lld="$(dirname "$(rustc --print target-libdir)")/bin/gcc-ld"
+          export RUSTFLAGS="-Clinker-plugin-lto -Clink-arg=-fuse-ld=lld -Clink-arg=-B$lld/"
+          cargo run --locked --release --target "$TARGET" --features moli_pa_thread_cache --example pa_thread_cache -- enabled
+      - name: Keep the original checksums unique when merging target artifacts
+        run: |
+          cd "target/moli-$TARGET/dist"
+          mv SHA256SUMS "SHA256SUMS.$TARGET"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: v8-${{ matrix.target }}
+          path: |
+            target/moli-${{ matrix.target }}/dist/*.rs
+            target/moli-${{ matrix.target }}/dist/*.zst
+            target/moli-${{ matrix.target }}/dist/SHA256SUMS.${{ matrix.target }}
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  smoke:
+    needs: build
+    name: Native test / ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
+          - { target: x86_64-apple-darwin, runner: macos-15-intel }
+          - { target: aarch64-apple-darwin, runner: macos-15 }
+          - { target: x86_64-pc-windows-msvc, runner: windows-2025 }
+          - { target: aarch64-pc-windows-msvc, runner: windows-11-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      TARGET: ${{ matrix.target }}
+      RUSTUP_TOOLCHAIN: "1.101.0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: v8-${{ matrix.target }}
+          path: dist
+      - name: Check callbacks and thread cache ownership in the packaged library
+        shell: bash
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          test "$(rustc -vV | tr -d '\r' | sed -n 's/^host: //p')" = "$TARGET"
+          export RUSTY_V8_ARCHIVE="$GITHUB_WORKSPACE/dist"
+          export RUSTFLAGS="-C linker-plugin-lto"
+          args=(--locked --release --features v8_enable_pointer_compression,moli_pa_thread_cache)
+          case "$RUNNER_OS" in
+            Linux)
+              # On arm64 the native GCC driver may select GNU ld, which
+              # cannot consume the Rust object files produced here.
+              lld="$(dirname "$(rustc --print target-libdir)")/bin/gcc-ld"
+              export RUSTFLAGS="$RUSTFLAGS -C link-arg=-fuse-ld=lld -C link-arg=-B$lld/"
+              ;;
+            Windows)
+              # Exercise host proc macros too, as in an ordinary Cargo build.
+              export RUSTFLAGS="$RUSTFLAGS -C linker=rust-lld -C prefer-dynamic=no -Ctarget-feature=+crt-static"
+              ;;
+            macOS)
+              export MACOSX_DEPLOYMENT_TARGET=13.0
+              export CCC_OVERRIDE_OPTIONS='#s/^-Wl,-plugin-opt=O([0-3]),-plugin-opt=mcpu=(apple-[^,]+|penryn)$/-Wl,--lto-O\1,-mcpu,\2/'
+              lld="$(dirname "$(rustc --print target-libdir)")/bin/gcc-ld/ld64.lld"
+              export RUSTFLAGS="$RUSTFLAGS -C link-arg=-fuse-ld=$lld"
+              ;;
+          esac
+          mv "dist/SHA256SUMS.$TARGET" dist/SHA256SUMS
+          if [[ "$RUNNER_OS" != Windows ]]; then args+=(--target "$TARGET"); fi
+          if [[ "$TARGET" == x86_64-unknown-linux-gnu ]]; then
+            cargo test "${args[@]}" --test build --test slots -- --test-threads=1
+          fi
+          cargo test "${args[@]}" --test test_callback_return_slots
+          cargo run "${args[@]}" --example pa_thread_cache -- enabled

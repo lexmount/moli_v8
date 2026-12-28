@@ -4,6 +4,20 @@ use super::*;
 const TARGETS: &str = include_str!("targets.txt");
 const TAG: &str = include_str!("release-tag");
 
+pub(super) fn supports_pa_thread_cache(target: &str) -> bool {
+  TARGETS.lines().any(|line| {
+    let mut fields = line.split_whitespace();
+    fields.next() == Some(target) && fields.nth(2) == Some("pa")
+  })
+}
+
+pub(super) fn emit_allocator(target: &str) {
+  println!("cargo:rustc-cfg=moli_v8_pa_thread_cache_v1");
+  if target.ends_with("-windows-msvc") {
+    println!("cargo:rustc-cfg=moli_v8_pa_rust_allocator");
+  }
+}
+
 fn supported(target: &str, suffix: &str) -> bool {
   let variant = match suffix {
     "" => "default",
@@ -31,15 +45,8 @@ fn checksum<'a>(manifest: &'a str, name: &str) -> Option<&'a str> {
   Some(digest)
 }
 
-// Select from the manifest before fetching. Older tags only published gzip.
-fn release_archive<'a>(manifest: &'a str, library: &str) -> (String, &'a str) {
-  for ext in ["zst", "gz"] {
-    let name = format!("{library}.{ext}");
-    if let Some(digest) = checksum(manifest, &name) {
-      return (name, digest);
-    }
-  }
-  panic!("Missing archive for {library} in SHA256SUMS");
+fn has_pa_thread_cache_v1(bindings: &str) -> bool {
+  bindings.lines().next_back() == Some("// moli-v8: pa-thread-cache-v1")
 }
 
 pub(super) fn requires_moli_archive() -> bool {
@@ -96,18 +103,63 @@ fn watch_override(key: &str, path: Option<&Path>) {
   println!("cargo:rerun-if-changed={}", path.display());
 }
 
+fn plugin_lto(flags: &str) -> bool {
+  flags
+    .split('\x1f')
+    .filter_map(|flag| {
+      let option = flag
+        .strip_prefix("-C")
+        .or_else(|| flag.strip_prefix("--codegen="))
+        .unwrap_or(flag);
+      match option {
+        "linker-plugin-lto" => Some(true),
+        "linker-plugin-lto=no"
+        | "linker-plugin-lto=off"
+        | "linker-plugin-lto=false" => Some(false),
+        _ => option.strip_prefix("linker-plugin-lto=").map(|_| true),
+      }
+    })
+    .next_back()
+    .unwrap_or(false)
+}
+
+fn require_thinlto(flags: &str) {
+  assert!(
+    plugin_lto(flags),
+    "Moli V8 prebuilt libraries require -C linker-plugin-lto. \
+     RUSTFLAGS or CARGO_ENCODED_RUSTFLAGS replaces target rustflags. \
+     Unset the override or use target-specific Cargo rustflags."
+  );
+}
+
+fn check_llvm() {
+  let rustc = env::var_os("RUSTC").unwrap();
+  let version = Command::new(rustc)
+    .arg("-vV")
+    .output()
+    .expect("run rustc -vV");
+  assert!(version.status.success());
+  let version = String::from_utf8(version.stdout).unwrap();
+  let llvm = version
+    .lines()
+    .find_map(|line| line.strip_prefix("LLVM version: "))
+    .and_then(|v| v.split('.').next())
+    .expect("rustc LLVM version");
+  assert_eq!(llvm, "23", "The Moli V8 ThinLTO archive requires LLVM 23");
+}
+
 pub(super) fn install() -> bool {
-  let target = env::var("TARGET").unwrap();
+  let target = &env::var("TARGET").unwrap();
   let local = env::var_os("RUSTY_V8_ARCHIVE").map(PathBuf::from);
   check_prebuilt_features(
-    &target,
+    target,
     local.as_deref(),
     env::var_os("CARGO_FEATURE_V8_ENABLE_V8_CHECKS").is_some(),
     multi_cage_requested(),
   );
   let features = prebuilt_features_suffix();
   let required = requires_moli_archive();
-  if prebuilt_profile() != "release" || !supported(&target, &features) {
+  if prebuilt_profile() != "release" || !supported(target, &features) {
     assert!(
       !required,
       "No Moli V8 release for {target} with features {features}"
@@ -142,7 +194,10 @@ pub(super) fn install() -> bool {
     return false;
   }
 
+  require_thinlto(&env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default());
+  check_llvm();
   let tag = TAG.trim();
+  let library = static_lib_name(&format!("{features}_release_llvm23_{target}"));
   let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
   let url = |file: &str| match &local {
     Some(dir) => {
@@ -155,27 +210,18 @@ pub(super) fn install() -> bool {
     ),
   };
   let manifest = out.join("SHA256SUMS");
-  if let Err(err) = try_download_artifact(
+  download_artifact(
     &[url("SHA256SUMS")],
     &manifest,
     Some(&format!("{tag}/SHA256SUMS")),
     None,
-  ) {
-    // While a new release is building, desktop targets can still consume
-    // the upstream archive and compile just the small bridge translation units.
-    if required || local.is_some() {
-      panic!("Cannot load Moli V8 release {tag}: {err}");
-    }
-    println!(
-      "cargo:warning=Moli V8 {tag} unavailable, using the upstream desktop archive"
-    );
-    return false;
-  }
+  );
 
   let sums = fs::read_to_string(manifest).expect("read Moli V8 SHA256SUMS");
-  let suffix = format!("{features}_release_{target}");
-  let binding = format!("src_binding{suffix}.rs");
-  let (archive, digest) = release_archive(&sums, &static_lib_name(&suffix));
+  let binding = format!("src_binding{features}_release_{target}.rs");
+  let archive = format!("{library}.zst");
+  let digest = checksum(&sums, &archive)
+    .unwrap_or_else(|| panic!("Missing {archive} in SHA256SUMS"));
   let binding_digest = checksum(&sums, &binding)
     .unwrap_or_else(|| panic!("Missing {binding} in SHA256SUMS"));
   if let Some(pin) = pinned_archive_sha256() {
@@ -204,6 +250,17 @@ pub(super) fn install() -> bool {
       Some(digest),
     );
   }
+  // The release script writes this marker only after checking the
+  // archive's public C symbols. Both files are covered by SHA256SUMS.
+  if pa_bridge_requested() && !env_bool("RUSTY_V8_SKIP_DOWNLOAD") {
+    let bindings = fs::read_to_string(&binding_path)
+      .expect("read verified Moli V8 bindings");
+    assert!(
+      has_pa_thread_cache_v1(&bindings),
+      "Missing or incompatible PartitionAlloc bridge for {target}"
+    );
+    emit_allocator(target);
+  }
   true
 }
 
@@ -212,6 +269,57 @@ mod tests {
   use super::*;
 
   const LINUX: &str = "x86_64-unknown-linux-gnu";
+
+  #[test]
+  fn plugin_lto_selection() {
+    assert!(!plugin_lto(""));
+    assert!(!plugin_lto("-Clto=thin"));
+    assert!(plugin_lto("-Clinker-plugin-lto"));
+    assert!(plugin_lto("-C\x1flinker-plugin-lto=yes"));
+    assert!(plugin_lto("--codegen=linker-plugin-lto"));
+    assert!(plugin_lto("-Clinker-plugin-lto=no\x1f-Clinker-plugin-lto"));
+    assert!(!plugin_lto("-Clinker-plugin-lto\x1f-Clinker-plugin-lto=no"));
+  }
+
+  #[test]
+  #[should_panic(expected = "require -C linker-plugin-lto")]
+  fn prebuilt_rejects_missing_flags() {
+    require_thinlto("");
+  }
+
+  #[test]
+  #[should_panic(expected = "require -C linker-plugin-lto")]
+  fn prebuilt_rejects_overridden_target_flags() {
+    require_thinlto("-Ctarget-cpu=native");
+  }
+
+  #[test]
+  #[should_panic(expected = "require -C linker-plugin-lto")]
+  fn prebuilt_rejects_explicitly_disabled_lto() {
+    require_thinlto("-Clinker-plugin-lto\x1f-C\x1flinker-plugin-lto=off");
+  }
+
+  #[test]
+  fn only_desktop_malloc_shims_offer_the_thread_cache() {
+    let mut enabled: Vec<_> = TARGETS
+      .lines()
+      .filter_map(|line| line.split_whitespace().next())
+      .filter(|target| supports_pa_thread_cache(target))
+      .collect();
+    enabled.sort_unstable();
+    assert_eq!(
+      enabled,
+      [
+        "aarch64-apple-darwin",
+        "aarch64-pc-windows-msvc",
+        "aarch64-unknown-linux-gnu",
+        "armv7-unknown-linux-gnueabihf",
+        "x86_64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        LINUX,
+      ]
+    );
+  }
 
   #[test]
   fn moli_release_variants() {
@@ -273,34 +381,23 @@ mod tests {
   }
 
   #[test]
-  fn prefer_zstd_in_release_manifest() {
-    let gzip = "a".repeat(64);
-    let zstd = "b".repeat(64);
-    for lib in ["librusty_v8.a", "rusty_v8.lib"] {
-      let old = format!("{gzip}  {lib}.gz\n");
-      let new = format!("{zstd}  {lib}.zst\n");
-      assert_eq!(
-        release_archive(&old, lib),
-        (format!("{lib}.gz"), gzip.as_str())
-      );
-      for sums in [&new, &format!("{old}{new}")] {
-        assert_eq!(
-          release_archive(sums, lib),
-          (format!("{lib}.zst"), zstd.as_str())
-        );
-      }
-    }
-  }
-
-  #[test]
   #[should_panic(expected = "Invalid SHA256SUMS")]
-  fn invalid_zstd_entry_cannot_downgrade_to_gzip() {
-    release_archive(&format!("{}  x.gz\nbad  x.zst\n", "a".repeat(64)), "x");
+  fn reject_invalid_digest() {
+    checksum("bad  x.zst\n", "x.zst");
   }
 
   #[test]
   #[should_panic(expected = "Invalid SHA256SUMS")]
   fn reject_duplicate_digest() {
     checksum(&format!("{}  file\n", "a".repeat(64)).repeat(2), "file");
+  }
+
+  #[test]
+  fn pa_requires_the_exact_versioned_marker_at_the_end_of_the_bindings() {
+    let marked = "bindings\n// moli-v8: pa-thread-cache-v1\n";
+    assert!(has_pa_thread_cache_v1(marked));
+    assert!(!has_pa_thread_cache_v1("bindings\n"));
+    assert!(!has_pa_thread_cache_v1(&marked.replace("v1", "v10")));
+    assert!(!has_pa_thread_cache_v1(&format!("{marked}more bindings")));
   }
 }

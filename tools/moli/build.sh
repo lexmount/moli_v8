@@ -3,10 +3,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 target=${1:?expected a release target}
-variant=$(awk -v target="$target" '$1 == target {print $3}' tools/moli/targets.txt)
+if [[ $# -ne 1 ]]; then
+    echo "usage: $0 TARGET" >&2
+    exit 2
+fi
+read -r variant allocator < <(awk -v target="$target" '$1 == target {print $3, $4}' tools/moli/targets.txt) || {
+    echo "Unsupported release target $target" >&2
+    exit 1
+}
 case "$variant" in
-    ptrcomp) suffix=_ptrcomp; compressed=true ;;
-    default) suffix=""; compressed=false ;;
+    ptrcomp) compressed=true ;;
+    default) compressed=false ;;
     *) echo "Unsupported release target $target" >&2; exit 2 ;;
 esac
 cargo_target=$target
@@ -16,8 +23,23 @@ fi
 rustup target add "$cargo_target"
 v8_version=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
 work="$PWD/target/moli-$target"
-mkdir -p "$work" dist
-export CARGO_TARGET_DIR=target V8_FROM_SOURCE=1
+mkdir -p "$work"
+export CARGO_TARGET_DIR=target
+# GN uses the pinned Chromium toolchain for V8 and its host tools. Only
+# Rust-facing objects need the LLVM version used by the final linker.
+: "${MOLI_LLVM:?Set MOLI_LLVM to the LLVM installation matching rustc}"
+if [[ ${OS:-} == Windows_NT ]]; then
+    export PATH="$(cygpath -u "$MOLI_LLVM")/bin:$PATH"
+    # Ninja runs clang-cl with the MSVC environment, outside Git Bash.
+    python_driver=$(python3 -c 'import sys; from pathlib import Path; print(Path(sys.executable).as_posix())' | tr -d '\r')
+    wrapper="$(cygpath -m "$PWD/tools/moli/binding-compiler.py")"
+    compiler="$(cygpath -m "$MOLI_LLVM")/bin/clang-cl.exe"
+else
+    export PATH="$MOLI_LLVM/bin:$PATH"
+    wrapper="$PWD/tools/moli/binding-compiler.py"
+    compiler="$MOLI_LLVM/bin/clang++"
+fi
+python3 tools/moli/thinlto.py --check-tools
 use_python() {
     mkdir -p "$work/bin"
     ln -sfn "$1" "$work/bin/python"
@@ -49,7 +71,7 @@ case "$target" in
     *)
         tools/prepare_moli_v8.sh desktop
         if [[ $target == *-windows-msvc ]]; then
-            # Keep the host CRT allocator. The standalone shim overrides UCRT symbols.
+            # Link PA independently of the native engine, just as on ARMv7.
             export GN_ARGS="v8_enable_partition_alloc=false"
             # The tools/win mirror can advertise commits before their objects exist.
             mkdir -p tools/win
@@ -59,6 +81,24 @@ case "$target" in
         fi
         ;;
 esac
+
+if [[ $allocator == pa ]]; then
+    # The startup option defaults in the bridge track MainPartitionConstructor.
+    # Review those defaults when rolling the PartitionAlloc gitlink.
+    pa_pin=566ebad54d97777c36615883259a9f9d2c106d37
+    if [[ $(git rev-parse HEAD:third_party/partition_alloc) != "$pa_pin" ||
+          $(git -C third_party/partition_alloc rev-parse HEAD) != "$pa_pin" ]]; then
+        echo "Recheck PA startup and thread-cache configuration before updating the pin" >&2
+        exit 1
+    fi
+    export GN_ARGS="${GN_ARGS:-} moli_build_pa_thread_cache=true use_partition_alloc=true"
+fi
+
+args=(--locked --release --target "$cargo_target")
+if [[ $variant == ptrcomp ]]; then args+=(--features v8_enable_pointer_compression); fi
+
+export GN_ARGS="${GN_ARGS:-} moli_bindings_thinlto=true cc_wrapper=\"${python_driver:-python3} $wrapper $compiler\""
+export V8_FROM_SOURCE=1
 
 # A release must carry the same third-party notices that mobile consumers ship.
 cmp LICENSE moli-licenses/rusty_v8
@@ -81,8 +121,6 @@ trap 'mv "$work/icu-original.dat" "$data"' EXIT
 cp "$MOLI_ICU_DATA_DIR/$icu/icudtl.dat" "$data"
 
 # GN builds the bridges with V8's C++ ABI. Cargo also emits the matching bindings.
-args=(--locked --release --target "$cargo_target")
-if [[ $variant == ptrcomp ]]; then args+=(--features v8_enable_pointer_compression); fi
 cargo build "${args[@]}"
 gn="target/$cargo_target/release/gn_out"
 [[ -f "$gn/args.gn" ]] || gn="target/$cargo_target/release/build/gn_out"
@@ -128,6 +166,4 @@ with library.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_
     if archive.find(data.read_bytes()) < 0:
         sys.exit(f"{library} does not contain the filtered {data}")
 PYTHON
-base="${suffix}_release_$target"
-zstd -q --single-thread -19 -f "$gn/obj/$name.$ext" -o "dist/$name$base.$ext.zst"
-cp "$gn/src_binding.rs" "dist/src_binding$base.rs"
+python3 tools/moli/thinlto.py --package "$target" "$gn"

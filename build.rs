@@ -50,8 +50,24 @@ fn clang_resource_dir(clang_bin: &Path) -> Result<String, String> {
 #[path = "tools/moli/prebuilt.rs"]
 mod moli_prebuilt;
 
+// Only standalone desktop archives can provide the PA bridge.
+// A fallback archive or an explicit external library never implies support.
+fn pa_bridge_requested() -> bool {
+  env::var_os("CARGO_FEATURE_MOLI_PA_THREAD_CACHE").is_some()
+    && env::var("TARGET")
+      .is_ok_and(|target| moli_prebuilt::supports_pa_thread_cache(&target))
+    && env::var_os("CARGO_FEATURE_V8_ENABLE_SANDBOX").is_none()
+    && !multi_cage_requested()
+    && env::var_os("CARGO_CFG_SANITIZE").is_none_or(|s| s.is_empty())
+    && !env::var("CARGO_ENCODED_RUSTFLAGS")
+      .is_ok_and(|flags| flags.contains("sanitizer="))
+}
+
 fn main() {
   println!("cargo:rerun-if-changed=build.rs");
+  println!("cargo:rerun-if-changed=BUILD.gn");
+  println!("cargo:rustc-check-cfg=cfg(moli_v8_pa_thread_cache_v1)");
+  println!("cargo:rustc-check-cfg=cfg(moli_v8_pa_rust_allocator)");
   // The upstream binding and every Moli-owned bridge live under `src`. Watch
   // the directory so adding or removing an `_ext.cc` file cannot drift from
   // the compiler inputs discovered below.
@@ -159,8 +175,19 @@ fn main() {
       env::set_var("PYTHONDONTWRITEBYTECODE", "1");
     }
 
-    build_v8(is_asan);
+    let gn_out = build_v8(is_asan);
     build_binding();
+    if pa_bridge_requested() && !is_asan {
+      let args = fs::read_to_string(gn_out.join("args.gn"))
+        .expect("read GN configuration for the PA bridge");
+      if args.lines().any(|line| {
+        line.split_once('=').is_some_and(|(key, value)| {
+          key.trim() == "moli_build_pa_thread_cache" && value.trim() == "true"
+        })
+      }) {
+        moli_prebuilt::emit_allocator(&env::var("TARGET").unwrap());
+      }
+    }
 
     return;
   }
@@ -540,7 +567,7 @@ fn explicit_linux_bindgen_args(
   args
 }
 
-fn build_v8(is_asan: bool) {
+fn build_v8(is_asan: bool) -> PathBuf {
   unsafe {
     env::set_var("DEPOT_TOOLS_WIN_TOOLCHAIN", "0");
   }
@@ -855,6 +882,7 @@ fn build_v8(is_asan: bool) {
     print_gn_args(&gn_out);
   }
   build("rusty_v8", None);
+  gn_out
 }
 
 fn print_gn_args(gn_out_dir: &Path) {
@@ -1939,6 +1967,12 @@ fn print_link_flags() {
   }
   let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap();
   let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap();
+
+  if target_os == "macos" {
+    // V8 uses NSDate. PA checks MAP_JIT entitlements with SecTask.
+    println!("cargo:rustc-link-lib=framework=Foundation");
+    println!("cargo:rustc-link-lib=framework=Security");
+  }
 
   if target_os == "windows" {
     println!("cargo:rustc-link-lib=dylib=winmm");

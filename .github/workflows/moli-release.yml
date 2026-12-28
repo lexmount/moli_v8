@@ -8,119 +8,9 @@ permissions:
   contents: read
 
 jobs:
-  plan:
-    if: github.repository == 'lexmount/moli_v8'
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          persist-credentials: false
-      - id: plan
-        run: |
-          test "$GITHUB_REF_NAME" = "$(cat tools/moli/release-tag)"
-          echo "matrix=$(python3 tools/moli/release.py)" >> "$GITHUB_OUTPUT"
-      - name: Check the Moli bridges before building Chromium dependencies
-        run: |
-          flags=(-std=c++23 -fsyntax-only -I. -Igen/include -DMOLI_V8_IN_TREE
-                 -DV8_DEPRECATION_WARNINGS -Werror=deprecated-declarations)
-          g++ "${flags[@]}" src/*_ext.cc
-          g++ "${flags[@]}" -DV8_COMPRESS_POINTERS -DV8_COMPRESS_POINTERS_IN_SHARED_CAGE \
-            -DV8_31BIT_SMIS_ON_64BIT_ARCH src/*_ext.cc
-      - name: Prepare the shared ICU packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends icu-devtools
-          git submodule update --init --checkout --depth 1 -- third_party/icu
-          tools/moli/prepare-icu.sh target/moli-icu
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: moli-icu
-          path: target/moli-icu/
-          if-no-files-found: error
-          retention-days: 7
-
   build:
-    needs: plan
-    name: ${{ matrix.target }} (${{ matrix.variant }})
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 360
-    defaults:
-      run:
-        shell: bash
-    env:
-      CARGO_INCREMENTAL: "0"
-      RUSTUP_TOOLCHAIN: "1.100.0"
-      TARGET: ${{ matrix.target }}
-    steps:
-      - name: Keep source and license bytes unchanged
-        run: |
-          git config --global core.symlinks true
-          git config --global core.autocrlf false
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Install Rust
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - name: Install Linux host and target tools
-        if: runner.os == 'Linux'
-        run: |
-          . /etc/os-release
-          curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor | sudo tee /usr/share/keyrings/llvm.gpg >/dev/null
-          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-21 main" | sudo tee /etc/apt/sources.list.d/llvm.list
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libclang-21-dev clang-21 lld-21 zstd
-          # Bindgen also invokes a clang driver to discover system headers.
-          # Mixing its builtins with another LLVM version hides libc's stdint.h.
-          echo "LIBCLANG_PATH=/usr/lib/llvm-21/lib" >> "$GITHUB_ENV"
-          if [[ $TARGET == *-linux-gnu ]]; then
-            echo "CLANG_PATH=/usr/lib/llvm-21/bin/clang" >> "$GITHUB_ENV"
-            echo "RUSTY_V8_BINDGEN_RESOURCE_DIR=$(clang-21 -print-resource-dir)" >> "$GITHUB_ENV"
-          fi
-          case "$TARGET" in
-            armv7-*) sudo apt-get install -y g++-arm-linux-gnueabihf libc6-i386 lib32gcc-s1 ;;
-            aarch64-unknown-linux-gnu)
-              sudo apt-get install -y g++-aarch64-linux-gnu
-              echo "RUSTY_V8_GLIBC_PREFIX=/usr/aarch64-linux-gnu" >> "$GITHUB_ENV"
-              ;;
-          esac
-      - name: Ensure Zstandard is available on macOS
-        if: runner.os == 'macOS'
-        run: command -v zstd || brew install zstd
-      - name: Install macOS libclang
-        if: runner.os == 'macOS' && !contains(matrix.target, '-ios')
-        run: |
-          brew install llvm@21
-          echo "LIBCLANG_PATH=$(brew --prefix llvm@21)/lib" >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: moli-icu
-          path: target/moli-icu
-      - name: Build V8 and generate bindings
-        env:
-          MOLI_ICU_DATA_DIR: target/moli-icu
-        run: tools/moli/build.sh "$TARGET"
-      - name: Test the packaged Linux library through Cargo
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: |
-          (cd dist && sha256sum *.zst *.rs > SHA256SUMS)
-          RUSTY_V8_ARCHIVE="$PWD/dist" cargo test --locked --release --target "$TARGET" \
-            --features v8_enable_pointer_compression --test build --test slots -- --test-threads=1
-          rm dist/SHA256SUMS
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: v8-${{ matrix.target }}
-          path: dist/
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 7
+    if: github.repository == 'lexmount/moli_v8'
+    uses: ./.github/workflows/moli-bindings.yml
 
   publish:
     needs: build
@@ -136,6 +26,13 @@ jobs:
           pattern: v8-*
           merge-multiple: true
           path: dist
+      - name: Verify each binding artifact against the original build manifest
+        run: |
+          cd dist
+          while read -r target _; do
+            sha256sum --strict --check "SHA256SUMS.$target"
+            rm "SHA256SUMS.$target"
+          done < ../tools/moli/targets.txt
       - name: Verify the full release before publishing
         run: |
           python3 tools/moli/release.py --verify dist
@@ -144,6 +41,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          notes="Built from source at $GITHUB_SHA for all 12 targets. Each archive contains the native V8 engine and LLVM 23 ThinLTO bindings."
+          notes+=" The seven glibc Linux, macOS and Windows targets include PartitionAlloc and its thread cache. Android, iOS and OHOS retain their existing allocators."
           gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
             --title "Moli V8 $GITHUB_REF_NAME" \
-            --notes "Release archives and generated bindings for Moli from $GITHUB_SHA."
+            --notes "$notes"

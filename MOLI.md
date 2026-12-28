@@ -9,7 +9,8 @@ The `Moli-Commit` trailers identify the original changes in `lexmount/moli`.
 
 [The release workflow](.github/workflows/moli-release.yml) uses
 [`targets.txt`](tools/moli/targets.txt) as the list of supported Rust triples,
-GitHub runners and pointer compression variants. It builds the static library
+GitHub runners, pointer compression variants and PA thread cache support.
+It builds the static library
 with GN and publishes it as `.a.zst` or `.lib.zst` alongside the generated
 Rust bindings. Packaging requires the `zstd` command.
 OHOS uses an ARM64 musl build with DrumBrake and an OHOS asset name. The iOS
@@ -20,11 +21,10 @@ for pointer compression. All x86_64 and aarch64 releases use the shared
 compression cage. ARMv7 uses native 32-bit pointers. The release script checks
 the GN setting against the selected archive variant.
 
-Pointer compression and the allocator are configured separately. GNU/Linux
-x86_64 and aarch64 and both macOS builds include the PartitionAlloc shim.
-Windows keeps the host CRT allocator, Android links outside GN without malloc
-wrapping, and OHOS uses musl without the glibc IFUNC headers. The V8 sandbox
-stays disabled because Moli passes Rust-owned buffers to V8.
+The seven desktop targets use PartitionAlloc with a malloc shim and
+thread cache support, including ARMv7 with uncompressed V8 pointers.
+Android, iOS and OHOS retain the existing engine and host allocators.
+The V8 sandbox stays disabled because Moli passes Rust-owned buffers to V8.
 
 The release workflow prepares Chromium's common, Android and iOS ICU
 packages once on Linux. It removes the legacy `.cnv` tables because Moli
@@ -35,6 +35,21 @@ these ICU converters directly should supply their own conversion data.
 Local release builds need `icupkg` (Debian's `icu-devtools`) on PATH, or
 `MOLI_ICU_DATA_DIR` pointing to the output of `tools/moli/prepare-icu.sh DIR`
 generated from the same pinned ICU checkout.
+
+Every release builds V8, its startup snapshot and the Rust bindings from
+the pinned source checkout. GN uses Chromium's compiler for native code
+and LLVM 23 for the C++ bridges. It writes one complete static library
+per target. The release job checks the exact asset list and publishes each
+library alongside the Rust declarations generated in that build.
+
+Moli prebuilt libraries require `-C linker-plugin-lto`, a Rust compiler
+using LLVM 23 and a compatible final linker. The build script checks the
+compiler and flags before downloading the release. The seven desktop
+archives include the [PartitionAlloc thread cache API](tools/moli/partition-alloc.md).
+
+The Moli workspace enables linker plugin LTO in every profile. Set extra
+flags through Cargo's target-specific rustflags. Setting `RUSTFLAGS` or
+`CARGO_ENCODED_RUSTFLAGS` replaces the workspace flags.
 
 To publish a revision, update [`release-tag`](tools/moli/release-tag) with a
 fresh `moli-<version>-r<number>` tag and commit it on this branch. Start the
@@ -53,11 +68,9 @@ release is available.
 
 ## Using the archives
 
-Cargo verifies the compressed archive and bindings against `SHA256SUMS`.
-The build script streams decompression in Rust, so consumers need no
-external Zstandard tools. Older releases with only a gzip entry in
-`SHA256SUMS` remain usable. A failed download or checksum check on a
-listed Zstandard archive fails the build.
+Cargo verifies the Zstandard archive and bindings against `SHA256SUMS`.
+The build script decompresses the library in Rust. Missing release files
+and checksum failures stop the build.
 For offline builds put those two files and `SHA256SUMS` in a directory and
 set `RUSTY_V8_ARCHIVE` to its absolute path. Chromium submodules are opt-in.
 The [mobile SDK licenses](moli-licenses) are checked against the pinned
@@ -71,20 +84,17 @@ For targets that require a Moli archive, supply absolute file paths in
 `RUSTY_V8_ARCHIVE` and `RUSTY_V8_SRC_BINDING_PATH` and set
 `RUSTY_V8_ARCHIVE_SHA256` to the archive's digest.
 
-If the manifest is unavailable, GNU/Linux x86_64 and macOS can use upstream
-compressed archives and compile the bridges locally. The other release targets
-require a Moli archive. A missing or corrupt asset in a published manifest is
-an error.
 The fallback bindings and headers in `gen/` come from `v8-158.1.0.crate`
 (SHA-256 `9d75077d9df3edb43e4826380649c15c228af8f3d4b4fa1f9565341e8bff6d0f`).
 
 For local source builds use `tools/moli/build.sh <target>` in a dedicated
-checkout with the host dependencies from the workflow. Running the API
-tests against an archive only requires the ICU fixture.
+checkout with the host dependencies from the workflow. To run the API
+tests on Linux x86_64 with the published archive and the ICU fixture, run
 
 ```sh
 git submodule update --init --checkout --depth 1 -- third_party/icu
-cargo test --locked --lib --tests --features v8_enable_pointer_compression
+RUSTFLAGS="-C linker-plugin-lto" cargo test --locked --lib --tests \
+  --features v8_enable_pointer_compression
 ```
 
 ## Moli extensions
@@ -175,3 +185,46 @@ archive's `RegExp::max_backtrack_limit()`. The Rust wrapper returns `None`
 for zero or out-of-range limits and preserves the pending exception for
 invalid syntax. `moli-v8-test-util/tests/regexp_bindings.rs` covers these
 cases with and without pointer compression.
+
+## Building the ThinLTO archive locally
+
+In a dedicated checkout with the host dependencies from
+[the binding workflow](.github/workflows/moli-bindings.yml), install Python
+3.11+, zstd and LLVM matching the major version printed by `rustc -vV`.
+For example, on Linux x86-64 run
+
+```sh
+export MOLI_LLVM=/usr/lib/llvm-23
+export LIBCLANG_PATH="$MOLI_LLVM/lib"
+target=x86_64-unknown-linux-gnu
+tools/moli/build.sh "$target"
+```
+
+The script prepares the pinned submodules, compiles all 13 V8 bridges
+and includes the PA bridge on desktop. It checks pointer compression,
+LLVM triples, ThinLTO summaries, C exports and archive membership.
+
+The directory `target/moli-$target/dist` contains the LLVM 23 archive,
+generated bindings and `SHA256SUMS`. Point `RUSTY_V8_ARCHIVE` at
+that directory to use local builds. For cross-language inlining, use this
+checkout's Rust crate with `-C linker-plugin-lto` and a matching version of
+LLD. To check callback return values on Linux x86-64, run
+
+```sh
+RUSTY_V8_ARCHIVE="$PWD/target/moli-$target/dist" \
+RUSTFLAGS="-C linker-plugin-lto" \
+cargo test --locked --release --target "$target" \
+  --features v8_enable_pointer_compression --test test_callback_return_slots
+```
+
+On Linux arm64, select the LLD bundled with rustc as shown in the binding
+workflow. On MSVC, select `rust-lld`, use `-Ctarget-feature=+crt-static`
+and disable `prefer-dynamic` for proc macros with linker plugin LTO. On macOS, target macOS 13
+or later and select a matching `ld64.lld`. The crate links Foundation for
+V8 and Security for PA. For `-C linker-plugin-lto`, the macOS workflow
+shows how to translate rustc's GNU plugin options for the Mach-O linker.
+
+Earlier Rust bindings could mark the callback frame read-only and lose
+return values after inlining. Keep the corrected Rust types together with
+the mixed library. Cache each target separately and regenerate the files
+when the release, ABI, compiler major version or bridge sources change.
