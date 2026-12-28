@@ -27,7 +27,13 @@ fn main() {
     unsafe { enable_thread_cache() },
     Err(EnableError::AlreadyConfigured)
   ));
-  for alignment in [16, 64, 4096, 512 * 1024, 1024 * 1024] {
+  // PA's native malloc guarantees up to 512 KiB on Linux ARM64.
+  // Only explicit Rust heaps have a separate System fallback beyond it.
+  let mut alignments = vec![16, 64, 4096, 512 * 1024];
+  if cfg!(moli_v8_pa_rust_allocator) {
+    alignments.push(1024 * 1024);
+  }
+  for alignment in alignments {
     let layout = std::alloc::Layout::from_size_align(97, alignment).unwrap();
     // SAFETY: each valid nonzero layout is paired with its exact allocation.
     unsafe {
@@ -41,18 +47,6 @@ fn main() {
   let barrier = Arc::new(Barrier::new(5));
   let workers: Vec<_> = (0..4)
     .map(|i| {
-      for alignment in [16, 64, 4096, 512 * 1024, 1024 * 1024] {
-        let layout =
-          std::alloc::Layout::from_size_align(97, alignment).unwrap();
-        // SAFETY: each valid nonzero layout is paired with its exact allocation.
-        unsafe {
-          let ptr = std::alloc::alloc_zeroed(layout);
-          assert!(!ptr.is_null());
-          assert_eq!(ptr.addr() % alignment, 0);
-          assert_eq!(*ptr.add(96), 0);
-          std::alloc::dealloc(ptr, layout);
-        }
-      }
       let barrier = Arc::clone(&barrier);
       std::thread::spawn(move || {
         // Cover small, renderer-sized and above-limit allocations.
