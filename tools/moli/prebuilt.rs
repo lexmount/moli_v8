@@ -125,6 +125,17 @@ fn plugin_lto(flags: &str) -> bool {
     .unwrap_or(false)
 }
 
+fn select_bitcode(available: bool, required: bool, flags: &str) -> bool {
+  let enabled = available && plugin_lto(flags);
+  assert!(
+    !required || enabled,
+    "Moli requires an LLVM 23 ThinLTO archive and -C linker-plugin-lto. \
+     RUSTFLAGS or CARGO_ENCODED_RUSTFLAGS replaces target rustflags. \
+     Unset the override or use target-specific Cargo rustflags."
+  );
+  enabled
+}
+
 fn check_llvm() {
   let rustc = env::var_os("RUSTC").unwrap();
   let version = Command::new(rustc)
@@ -194,8 +205,11 @@ pub(super) fn install_for(target: &str, bindings_only: bool) -> bool {
   // already published native engine. Only the mixed archive ships on a
   // bindings-only release. Never fall back after a failed verification.
   let bitcode = !bindings_only
-    && (TAG.trim() != ENGINE.trim() || local.is_some())
-    && plugin_lto(&env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default());
+    && select_bitcode(
+      TAG.trim() != ENGINE.trim() || local.is_some(),
+      env_bool("MOLI_V8_REQUIRE_THINLTO"),
+      &env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default(),
+    );
   let tag = if bitcode { TAG.trim() } else { ENGINE.trim() };
   if bitcode {
     check_llvm();
@@ -303,6 +317,24 @@ mod tests {
     assert!(plugin_lto("-Clinker-plugin-lto"));
     assert!(plugin_lto("-C\x1flinker-plugin-lto=yes"));
     assert!(!plugin_lto("-Clinker-plugin-lto\x1f-Clinker-plugin-lto=no"));
+  }
+
+  #[test]
+  fn native_consumers_can_still_use_the_engine_archive() {
+    assert!(!select_bitcode(true, false, "-Ctarget-cpu=native"));
+    assert!(select_bitcode(true, true, "-Clinker-plugin-lto"));
+  }
+
+  #[test]
+  #[should_panic(expected = "Moli requires an LLVM 23 ThinLTO archive")]
+  fn required_lto_rejects_overridden_target_flags() {
+    select_bitcode(true, true, "-Ctarget-cpu=native");
+  }
+
+  #[test]
+  #[should_panic(expected = "Moli requires an LLVM 23 ThinLTO archive")]
+  fn required_lto_rejects_a_native_only_release() {
+    select_bitcode(false, true, "-Clinker-plugin-lto");
   }
 
   #[test]

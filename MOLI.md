@@ -52,6 +52,12 @@ that flag continue to use the existing engine release. Targets marked
 mixed archive. The r7 engine predates the bridge. Only the standalone
 process owner may enable the cache, before starting workers.
 
+Moli sets `MOLI_V8_REQUIRE_THINLTO=1` for its prebuilt dependency. If
+`RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS` replaces the workspace flags,
+the resolver reports missing linker plugin LTO before downloading anything.
+Add custom flags through Cargo's target-specific rustflags to preserve the
+workspace defaults.
+
 To publish a revision, update [`release-tag`](tools/moli/release-tag) with a
 fresh `moli-<version>-r<number>` tag and commit it on this branch. Start the
 build by pushing the tag.
