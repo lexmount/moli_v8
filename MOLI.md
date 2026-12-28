@@ -36,6 +36,20 @@ Local release builds need `icupkg` (Debian's `icu-devtools`) on PATH, or
 `MOLI_ICU_DATA_DIR` pointing to the output of `tools/moli/prepare-icu.sh DIR`
 generated from the same pinned ICU checkout.
 
+The [engine tag](tools/moli/engine-tag) pins the engine and generated Rust
+bindings. When the engine and release tags match, the workflow builds them
+from source. For a bindings-only release, keep the engine pin and change
+the release tag. Each target gets one complete static library containing
+native V8 and LLVM 23 ThinLTO bridge objects, plus the matching Rust file.
+The manifest check rejects missing or extra archives.
+
+Cargo consumers using `-C linker-plugin-lto` get the mixed archive. Use a
+Rust compiler and final linker with LLVM 23 support. Consumers without
+that flag continue to use the existing engine release. The r7 engine
+archive predates the [Linux x86_64 PartitionAlloc thread cache
+API](tools/moli/partition-alloc.md). Only the standalone process owner
+may enable the cache, before starting workers.
+
 To publish a revision, update [`release-tag`](tools/moli/release-tag) with a
 fresh `moli-<version>-r<number>` tag and commit it on this branch. Start the
 build by pushing the tag.
@@ -71,8 +85,9 @@ For targets that require a Moli archive, supply absolute file paths in
 `RUSTY_V8_ARCHIVE` and `RUSTY_V8_SRC_BINDING_PATH` and set
 `RUSTY_V8_ARCHIVE_SHA256` to the archive's digest.
 
-If the manifest is unavailable, GNU/Linux x86_64 and macOS can use upstream
-compressed archives and compile the bridges locally. The other release targets
+A ThinLTO build requires the matched Moli manifest. For native builds on
+GNU/Linux x86_64 and macOS, an unavailable manifest allows the use of
+upstream archives with locally compiled bridges. The other release targets
 require a Moli archive. A missing or corrupt asset in a published manifest is
 an error.
 The fallback bindings and headers in `gen/` come from `v8-158.1.0.crate`
@@ -175,3 +190,46 @@ archive's `RegExp::max_backtrack_limit()`. The Rust wrapper returns `None`
 for zero or out-of-range limits and preserves the pending exception for
 invalid syntax. `moli-v8-test-util/tests/regexp_bindings.rs` covers these
 cases with and without pointer compression.
+
+## Building the ThinLTO archive locally
+
+In a dedicated checkout with the host dependencies from
+[the binding workflow](.github/workflows/moli-bindings.yml), install Python
+3.11+, zstd and LLVM matching the major version printed by `rustc -vV`.
+For example, on Linux x86-64 run
+
+```sh
+export CLANG_BASE_PATH=/usr/lib/llvm-23
+target=x86_64-unknown-linux-gnu
+tools/moli/build.sh "$target" --bindings-thinlto
+```
+
+This loads the engine named by `tools/moli/engine-tag`. The platform setup
+needs the pinned submodules, headers and target SDK. GN rebuilds the 13 C++
+bridges and their generated header dependencies. Linux x86_64 adds the
+thread cache bridge. The build checks pointer compression, LLVM triples,
+ThinLTO summaries, C exports and archive membership.
+
+The directory `target/thinlto/$target/dist` contains the LLVM 23 archive,
+generated bindings and `SHA256SUMS`. Point `RUSTY_V8_ARCHIVE` at
+that directory to use local builds. For cross-language inlining, use this
+checkout's Rust crate with `-C linker-plugin-lto` and a matching version of
+LLD. To check callback return values on Linux x86-64, run
+
+```sh
+RUSTY_V8_ARCHIVE="$PWD/target/thinlto/$target/dist" \
+RUSTFLAGS="-C linker-plugin-lto" \
+cargo test --locked --release --target "$target" \
+  --features v8_enable_pointer_compression --test test_callback_return_slots
+```
+
+For an MSVC host, select `rust-lld` as the linker. On macOS, target macOS
+13 or later, link Foundation for V8's time implementation and select
+`ld64.lld` from the matching LLVM installation. If the final Rust executable
+also uses `-C linker-plugin-lto`, the macOS step in the binding workflow
+shows how to translate rustc's GNU plugin options for the Mach-O linker.
+
+Earlier Rust bindings could mark the callback frame read-only and lose
+return values after inlining. Keep the corrected Rust types together with
+the mixed library. Cache each target separately and regenerate the files
+when the release, ABI, compiler major version or bridge sources change.
