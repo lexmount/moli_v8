@@ -1,0 +1,37 @@
+--- a/src/partition_alloc/shim/allocator_shim_apple.cc
++++ b/src/partition_alloc/shim/allocator_shim_apple.cc
+@@ -67,5 +67,7 @@
+ #include "partition_alloc/shim/shim_alloc_functions.h"
+
+-#if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
++// A static iOS SDK must leave the host's C++ allocation operators intact.
++// In the standalone app, those operators use the registered malloc zone.
++#if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC) && !PA_BUILDFLAG(IS_IOS)
+ // Cpp symbols (new / delete) should always be routed through the shim layer
+ // except on Windows and macOS (except for PartitionAlloc-Everywhere) where the
+--- a/src/partition_alloc/shim/allocator_shim_override_apple_default_zone.h
++++ b/src/partition_alloc/shim/allocator_shim_override_apple_default_zone.h
+@@ -281,6 +281,8 @@
+ // moment without using a zone dispatcher.  Hence, our own `free` function
+ // receives an address allocated by the system allocator.
+-__attribute__((constructor(0))) void
+-InitializeDefaultMallocZoneWithPartitionAlloc() {
++#if !PA_BUILDFLAG(IS_IOS)
++__attribute__((constructor(0)))
++#endif
++void InitializeDefaultMallocZoneWithPartitionAlloc() {
+   // HACK: This should really only be called once, but it is not.
+   //
+@@ -362,4 +364,12 @@
+ }  // namespace
+
++#if PA_BUILDFLAG(IS_IOS)
++// Only the owner of the executable may call this during startup.
++extern "C" void moli_v8_pa_install_apple_zone_v1() {
++  InitializeDefaultMallocZoneWithPartitionAlloc();
++  PA_CHECK(g_initialization_is_done.load(std::memory_order_acquire));
++}
++#endif
++
+ bool IsDefaultAllocatorPartitionRootInitialized() {
+   // Even though zone registration is not thread-safe, let's not make it worse,

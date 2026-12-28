@@ -34,6 +34,7 @@ if [[ "$1" == ohos ]]; then
 fi
 if [[ "$1" == ios ]]; then
   apply_patch_if_needed build xcode27-host-linker
+  apply_patch_if_needed third_party/partition_alloc ios-explicit-pa-zone
   apply_patch_if_needed v8 ios-cage-reservation
 fi
 if [[ "$1" == ios || "$1" == ohos ]]; then
