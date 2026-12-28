@@ -1,36 +1,23 @@
-# PartitionAlloc and thread caches
+# PartitionAlloc thread cache for a standalone Moli process
 
-All twelve mixed archives expose the `moli_pa_thread_cache` API. The
-[release matrix](targets.txt) specifies which archives include a malloc shim.
+The seven desktop targets in the [matrix](targets.txt) provide a
+process-wide PA malloc shim. GNU/Linux includes ARMv7 with native 32-bit
+pointers. The other desktop builds use pointer compression. Android, iOS
+and OHOS retain the existing allocation policy and omit the bridge.
 
-| Targets | Allocator | Cache startup |
-| --- | --- | --- |
-| GNU/Linux glibc x64, ARM64, ARMv7 and macOS x64, ARM64 | Process-wide PA malloc shim | Main thread before workers |
-| Windows MSVC x64, ARM64 | UCRT shim and direct PA calls for Rust | Main thread before workers |
-| Android x64, ARM64 | Private PA root for Rust | First allocation, before publishing the root |
-| iOS ARM64 device and simulator | Direct PA calls for Rust, optional process-wide malloc zone for the app owner | Image initialization |
-| OHOS ARM64 | Private PA root for Rust | First allocation, before publishing the root |
-
-On Windows and mobile SDKs use the following allocator in the final Rust
-binary or SDK. Each returned pointer must be freed through the same heap.
+On Windows use the static release CRT (`-Ctarget-feature=+crt-static`) and
+route Rust allocations to the same UCRT shim as the native code.
 
 ```rust
 #[global_allocator]
 static HEAP: v8::partition_alloc::Allocator = v8::partition_alloc::Allocator;
 ```
 
-* Windows uses the static release CRT (`-Ctarget-feature=+crt-static`).
-  The Rust allocator directly references the same shim that overrides UCRT.
-* Android uses a private PA heap without any changes to the SDK linker flags.
-* On iOS, only a process owner may call `moli_v8_pa_install_apple_zone_v1`
-  from a startup initializer. A library such as Moli Headless must leave
-  that entry point unused. Its host retains its default zone and C++ operators.
-* OHOS uses musl. The private Rust partition leaves native malloc unchanged.
+The Windows allocator uses Rust's System for alignments above 512 KiB.
+The native Linux ARM64 shim supports alignments up to 512 KiB.
 
-All SDKs must remain loaded for the lifetime of threads using their heap.
-The direct Rust allocator passes alignments above 512 KiB to System.
-Where System itself uses PA, the native alignment limit still applies.
-The pinned Linux ARM64 shim supports alignments up to 512 KiB.
+Adding the Cargo feature alone leaves the allocator unchanged. Published
+r7 archives lack the bridge and report `EnableError::Unavailable`.
 
 ## Verify the released library
 
@@ -59,27 +46,28 @@ cargo run --locked --release --example pa_thread_cache \
   --features v8_enable_pointer_compression,moli_pa_thread_cache -- unavailable
 ```
 
-## Startup and maintenance
+## Process ownership
 
-On desktop, call [enable_thread_cache](../../src/partition_alloc.rs)
-on the main thread before starting workers. This replaces startup roots once.
-Existing allocations remain releasable. The macOS executable must own its PA
-malloc zone. On mobile the cache starts during initialization and the API
-acquires maintenance ownership. A second call returns `EnableError::AlreadyConfigured`.
-Never configure another allocator or schedule purges against the same root.
+Call the unsafe entry point from the main thread before starting workers,
+V8 or other runtime systems. This replaces the startup roots exactly once.
+Existing allocations remain releasable. Duplicate calls report
+`EnableError::AlreadyConfigured`. Do not use this in a plugin or an embedder
+that already configures PA. Dropping the controller leaves the cache enabled.
 
-The [Chromium foreground renderer policy](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/base/allocator/partition_alloc_support.cc)
-raises the maximum cached size to 32 KiB. Android devices reporting less
-than 3.2 GiB of memory keep the 512-byte default. The bridge also keeps that
-smaller limit when the memory query fails. Chromium field trials and dynamic
-background and low-end device modes are outside this API.
+Moli renders in the CLI process. The bridge enables each malloc partition
+and uses [Chromium's foreground renderer
+limit](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/base/allocator/partition_alloc_support.cc)
+for the whole process. The pinned PA version sets that limit to 32 KiB.
+On macOS the owning executable must have installed its PA malloc zone.
+Other targets keep their existing allocators.
 
-Wait a minute before the first purge. After each `run_periodic_purge()`,
+Keep the returned controller for the process lifetime. Wait at least one
+minute before the first purge. After each `run_periodic_purge()`,
 schedule the next call using `next_purge_delay()`. Use `request_purge()`
-under memory pressure. Other threads drain their caches on subsequent activity.
-Dropping the controller leaves the cache enabled.
+under memory pressure. Other threads drain their caches on later activity.
 
-When updating PA, review the startup defaults, allocator flags and cache
-indices in `MainPartitionConstructor` and `ConfigurePartitions`. The
-[example](../../examples/pa_thread_cache.rs) checks pre-existing allocations,
-alignment, cross-thread frees, duplicate activation and both purge paths.
+When updating PA, review the pinned startup defaults, allocator flags and
+thread cache indices in `MainPartitionConstructor` and `ConfigurePartitions`.
+Run the [standalone smoke test](../../examples/pa_thread_cache.rs) against
+the newly built pair. It keeps allocations live across activation, moves
+them between threads, and tests duplicate activation and both purge paths.

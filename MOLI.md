@@ -21,12 +21,9 @@ for pointer compression. All x86_64 and aarch64 releases use the shared
 compression cage. ARMv7 uses native 32-bit pointers. The release script checks
 the GN setting against the selected archive variant.
 
-Pointer compression and the allocator are configured separately. All 12
-targets package PA. GNU/Linux glibc, macOS and Windows use a malloc shim,
-including 32-bit ARMv7 where V8 cannot use the shared cage. Mobile SDKs use
-PA for Rust while leaving their host allocators unchanged. The iOS app can
-install a default malloc zone explicitly. On OHOS, PA builds without glibc
-IFUNC and MTE paths.
+The seven desktop targets use PartitionAlloc with a malloc shim and
+thread cache support, including ARMv7 with uncompressed V8 pointers.
+Android, iOS and OHOS retain the existing engine and host allocators.
 The V8 sandbox stays disabled because Moli passes Rust-owned buffers to V8.
 
 The release workflow prepares Chromium's common, Android and iOS ICU
@@ -48,11 +45,9 @@ The manifest check rejects missing or extra archives.
 
 Cargo consumers using `-C linker-plugin-lto` get the mixed archive. Use a
 Rust compiler and final linker with LLVM 23 support. Consumers without
-that flag continue to use the existing engine release. The mixed archives
-include the [PartitionAlloc thread cache API](tools/moli/partition-alloc.md)
-and build PA at the pinned revision for engines without it. The r7 engine
-predates the bridge. Consumers must respect the allocator ownership model
-listed in the target matrix.
+that flag continue to use the existing engine release. The seven desktop archives include
+the [PartitionAlloc thread cache API](tools/moli/partition-alloc.md).
+The r7 engine predates the bridge.
 
 Moli sets `MOLI_V8_REQUIRE_THINLTO=1` for its prebuilt dependency. If
 `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS` replaces the workspace flags,
@@ -216,9 +211,9 @@ tools/moli/build.sh "$target" --bindings-thinlto
 
 This loads the engine named by `tools/moli/engine-tag`. The platform setup
 needs the pinned submodules, headers and target SDK. GN rebuilds the 13 V8
-bridges plus the PA thread cache bridge. It adds native PA objects to
-the six r7 engines that lack PA and replaces the unshimmed PA objects on
-both iOS targets. The build checks pointer compression, LLVM triples,
+bindings on all targets and the PA bridge on desktop. Windows and
+ARMv7 also build native PA objects at the pinned revision. The build
+checks pointer compression, LLVM triples,
 ThinLTO summaries, C exports and archive membership.
 
 The directory `target/thinlto/$target/dist` contains the LLVM 23 archive,
