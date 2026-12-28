@@ -1,4 +1,4 @@
-"""Replace just the GN bridge objects in a verified Moli V8 release."""
+"""Replace the GN bridges and add missing PA objects to a verified V8 release."""
 
 import hashlib
 import json
@@ -83,21 +83,36 @@ def rebuild(target, gn, out):
     # GN already emitted the per-source paths with --ide=json. Human-readable
     # 'gn desc' output can also contain toolchain warnings on cross builds.
     project = json.loads((gn / "project.json").read_text(encoding="utf-8"))
-    outputs = project["targets"]["//:rusty_v8"]["source_outputs"]
-    objects = [name.replace("\\", "/") for files in outputs.values() for name in files
-               if name.endswith((".o", ".obj"))]
-    # r7 predates the PA bridge. All other objects must replace an existing
-    # archive member exactly once. A later engine can already include PA.
-    pa = "partition_alloc_thread_cache.o" if config["pa"] else None
+    def object_files(label):
+        outputs = project["targets"][label]["source_outputs"]
+        return [name.replace("\\", "/") for files in outputs.values() for name in files
+                if name.endswith((".o", ".obj"))]
+
+    objects = object_files("//:rusty_v8")
+    # The verified r7 engine has the allocator on macOS, iOS and glibc
+    # x64/ARM64. Only add native objects to archives without a PA implementation.
+    engine_pa = target.endswith(("-unknown-linux-gnu", "-apple-darwin", "-apple-ios", "-apple-ios-sim"))
+    if ("partition_root.o" in names) != engine_pa or ("thread_cache.o" in names) != engine_pa:
+        raise ValueError("Unexpected PartitionAlloc contents in the pinned engine")
+    extra = []
+    if not engine_pa:
+        parts = ["allocator_base", "allocator_core"]
+        if config["allocator"] == "shim":
+            parts.append("allocator_shim")
+        for part in parts:
+            extra.extend(object_files("//third_party/partition_alloc/src/partition_alloc:" + part))
+        if not any(Path(obj).stem == "thread_cache" for obj in extra):
+            raise ValueError("No native thread cache implementation")
+
+    pa = "obj/rusty_v8/partition_alloc_thread_cache.obj" if win else "partition_alloc_thread_cache.o"
     members = objects if win else [Path(obj).name for obj in objects]
-    if pa and pa not in members:
+    if pa not in members:
         raise ValueError("Missing PartitionAlloc thread cache bridge")
-    missing = [name for name in members if names.count(name) != 1
-               and not (name == pa and name not in names)]
-    if len(members) != 13 + bool(pa) or len(set(members)) != len(members) or missing:
-        raise ValueError(f"Unexpected GN objects {members}, not unique in archive: {missing}")
+    missing = [name for name in members if names.count(name) != int(name != pa)]
+    if len(members) != 14 or len(set(members)) != len(members) or missing:
+        raise ValueError(f"Unexpected GN objects {members}, incorrect archive entries: {missing}")
     subprocess.run([os.environ.get("NINJA", "ninja"), "-C", gn, "-j",
-                    os.environ.get("NUM_JOBS", "4"), *objects], check=True)
+                    os.environ.get("NUM_JOBS", "4"), *objects, *extra], check=True)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         archive = Path(tmp) / library
         shutil.copyfile(native, archive)
@@ -112,8 +127,9 @@ def rebuild(target, gn, out):
                 prefix = "_" if "-apple-" in target else ""
                 before = {f"{prefix}moli_v8_pa_{op}_v1" for op in
                           ("enable", "next_purge_us", "periodic_purge", "purge_all")}
-                if name not in names:
-                    names.append(name)
+                if config["allocator"] == "private":
+                    before.update(f"{prefix}moli_v8_pa_{op}_v1" for op in ("alloc", "free"))
+                names.append(name)
             else:
                 old = Path(tmp) / Path(name).name
                 old.write_bytes(subprocess.check_output(["llvm-ar", "p", native, name]))
@@ -126,6 +142,18 @@ def rebuild(target, gn, out):
         subprocess.run(["llvm-ar", "rcsDP" if win else "rcsD", archive, *objects],
                        cwd=gn, check=True)
         expected = [Path(x).name if x in members else x for x in names]
+        if extra:
+            # Prefix native members so names like check.o cannot replace
+            # unrelated objects already present in the verified engine.
+            files = []
+            for obj in extra:
+                path = Path(tmp) / ("moli_pa_" + Path(obj).name)
+                if path.name in expected:
+                    raise ValueError(f"Duplicate PA member {path.name}")
+                shutil.copyfile(gn / obj, path)
+                files.append(path.name)
+                expected.append(path.name)
+            subprocess.run(["llvm-ar", "qsD", archive, *files], cwd=tmp, check=True)
         if run("llvm-ar", "t", archive).replace("\\", "/").splitlines() != expected:
             raise ValueError("Archive membership or order changed")
         for obj in objects:
@@ -165,11 +193,9 @@ def write_package(config, out, dest):
     binding, archive = assets(config, thinlto=True)
     library = "rusty_v8.lib" if config["target"].endswith("-windows-msvc") else "librusty_v8.a"
     shutil.copyfile(out / "src_binding.rs", dest / binding)
-    if config["pa"]:
-        marker = b"// moli-v8: pa-thread-cache-v1"
-        if not (dest / binding).read_bytes().rstrip().endswith(marker):
-            with (dest / binding).open("ab") as f:
-                f.write(b"\n" + marker + b"\n")
+    marker = f"// moli-v8: pa-thread-cache-v1 {config['allocator']}"
+    with (dest / binding).open("ab") as f:
+        f.write(f"\n{marker}\n".encode())
     subprocess.run(["zstd", "-q", "--single-thread", "-19", "-f",
                     out / library, "-o", dest / archive], check=True)
     with (dest / "SHA256SUMS").open("w", encoding="utf-8", newline="\n") as sums:

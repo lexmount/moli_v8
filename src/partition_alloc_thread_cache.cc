@@ -1,26 +1,96 @@
-// Built only by GN against the same PartitionAlloc revision, generated
-// buildflags, libc++ and compiler as the linked malloc shim.
-#if defined(__linux__)
-#include <features.h>
-#endif
+// This bridge shares PA's revision, build flags and C++ ABI with the
+// allocator in the archive. No C++ layout crosses the Rust boundary.
 #include <cstddef>
 #include <cstdint>
 
+#include "partition_alloc/partition_alloc.h"
 #include "partition_alloc/partition_alloc_check.h"
 #include "partition_alloc/partition_alloc_config.h"
 #include "partition_alloc/partition_alloc_constants.h"
-#include "partition_alloc/partition_root.h"
-#include "partition_alloc/shim/allocator_shim.h"
-#include "partition_alloc/shim/allocator_shim_default_dispatch_to_partition_alloc.h"
 #include "partition_alloc/thread_cache.h"
 
-#if !defined(MOLI_V8_IN_TREE) || !defined(V8_ENABLE_PARTITION_ALLOC) || \
-    !(PA_BUILDFLAG(IS_MAC) || (PA_BUILDFLAG(IS_LINUX) && defined(__GLIBC__))) || \
-    !(defined(__x86_64__) || defined(__aarch64__)) || \
-    !PA_BUILDFLAG(USE_ALLOCATOR_SHIM) || \
-    !PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC) || \
-    !PA_CONFIG(THREAD_CACHE_SUPPORTED)
-#error "The Moli thread-cache bridge requires a standalone 64-bit macOS or glibc PA malloc build"
+#if !defined(MOLI_V8_IN_TREE) || !PA_CONFIG(THREAD_CACHE_SUPPORTED)
+#error "The Moli bridge requires GN and PartitionAlloc thread cache support"
+#endif
+
+#if PA_BUILDFLAG(IS_ANDROID)
+#include <unistd.h>
+#endif
+
+namespace {
+void ConfigureRendererCache() {
+  auto limit = partition_alloc::kThreadCacheLargeSizeThreshold;
+#if PA_BUILDFLAG(IS_ANDROID)
+  // Chromium leaves the small bucket limit on devices below 3.2 GiB.
+  const auto pages = sysconf(_SC_PHYS_PAGES);
+  const auto page_size = sysconf(_SC_PAGESIZE);
+  if (pages <= 0 || page_size <= 0 ||
+      static_cast<double>(pages) * page_size < 3.2 * (1ULL << 30)) {
+    limit = partition_alloc::kThreadCacheDefaultSizeThreshold;
+  }
+#endif
+  partition_alloc::ThreadCache::SetLargestCachedSize(limit);
+}
+}  // namespace
+
+#if defined(MOLI_PA_PRIVATE_ROOT)
+#if PA_BUILDFLAG(USE_ALLOCATOR_SHIM) || PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
+#error "A private PA root must not interpose on the host allocator"
+#endif
+#include "partition_alloc/partition_alloc_base/no_destructor.h"
+
+namespace {
+// These targets have no PA malloc shim. Index 0 belongs to this partition.
+// Never tear down the root: Rust destructors can run after C++ exit handlers.
+partition_alloc::PartitionRoot& RustRoot() {
+  static partition_alloc::internal::base::NoDestructor<partition_alloc::PartitionRoot>
+      root([] {
+        partition_alloc::PartitionOptions options;
+        options.thread_cache_index = 0;
+#if !PA_BUILDFLAG(IS_WIN)
+        // An SDK can be entered concurrently on any thread. Enable caching
+        // before publishing its root, without reconfiguring the host.
+        options.thread_cache = partition_alloc::PartitionOptions::kEnabled;
+#endif
+        return options;
+      }());
+  return *root;
+}
+}  // namespace
+
+extern "C" void* moli_v8_pa_alloc_v1(std::size_t size, std::size_t alignment) {
+  constexpr auto flags = partition_alloc::AllocFlags::kReturnNull;
+  if (alignment <= partition_alloc::internal::kAlignment)
+    return RustRoot().Alloc<flags>(size, "Rust");
+  // Rust routes greater alignments through System for both alloc and free.
+  static_assert(partition_alloc::internal::kMaxSupportedAlignment >= 512 * 1024);
+  if (alignment > 512 * 1024) return nullptr;
+  return RustRoot().AlignedAlloc<flags>(alignment, size);
+}
+
+extern "C" void moli_v8_pa_free_v1(void* ptr) {
+  RustRoot().Free(ptr);
+}
+
+extern "C" bool moli_v8_pa_enable_v1() {
+  auto& root = RustRoot();
+#if PA_BUILDFLAG(IS_WIN)
+  // Windows CLI owns startup. Support disabling the cache for A/B tests.
+  root.EnableThreadCacheIfSupported();
+#endif
+  ConfigureRendererCache();
+  // Verify allocation went through the live thread cache on this thread.
+  void* probe = root.Alloc(64, "Rust PA startup");
+  root.Free(probe);
+  return root.thread_cache_for_testing() != nullptr;
+}
+
+#else
+#include "partition_alloc/shim/allocator_shim.h"
+#include "partition_alloc/shim/allocator_shim_default_dispatch_to_partition_alloc.h"
+
+#if !PA_BUILDFLAG(USE_ALLOCATOR_SHIM) || !PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
+#error "Standalone Moli requires the PA malloc shim"
 #endif
 
 // The process owner calls this once, on the startup thread. No other
@@ -63,12 +133,10 @@ extern "C" bool moli_v8_pa_enable_v1() {
   for (std::size_t i = 0; i < allocator_shim::kNumPartitions; ++i) {
     Malloc::Allocator(i)->EnableThreadCacheIfSupported();
   }
-  // Moli runs the renderer in the CLI process. Match Chromium's foreground
-  // renderer limit, including V8 zone allocations up to 32 KiB.
-  partition_alloc::ThreadCache::SetLargestCachedSize(
-      partition_alloc::kThreadCacheLargeSizeThreshold);
-  return true;
+  ConfigureRendererCache();
+  return Malloc::Allocator(0)->thread_cache_for_testing() != nullptr;
 }
+#endif
 
 extern "C" std::int64_t moli_v8_pa_next_purge_us_v1() {
   return partition_alloc::ThreadCache::

@@ -41,9 +41,12 @@ static_library("rusty_v8") {
     "//v8:v8_internal_headers",
   ]
   if (moli_build_pa_thread_cache) {
-    assert((is_mac || (is_linux && !use_musl)) && !is_component_build &&
-               (current_cpu == "x64" || current_cpu == "arm64"),
-           "The PA bridge requires a standalone 64-bit macOS or glibc build")
+    assert(!is_component_build)
+    # Independent of v8_enable_partition_alloc. In particular, 32-bit V8
+    # has no shared pointer cage, but PA supports a 32-bit allocator.
+    if (is_win || is_ios || is_android || use_musl) {
+      defines = [ "MOLI_PA_PRIVATE_ROOT" ]
+    }
     sources += [ "src/partition_alloc_thread_cache.cc" ]
     # This group exports allocator_core, allocator_shim and the generated
     # buildflags of the exact same PA build as //v8:v8_internal_headers.
