@@ -88,6 +88,8 @@ fn main() {
     "HOST",
     "LIBCLANG_PATH",
     "MOLI_ANDROID_CLANG_ARGS",
+    "MOLI_V8_THINLTO",
+    "MOLI_BINDINGS_CLANG",
     "NINJA",
     "OHOS_SDK_NATIVE",
     "OUT_DIR",
@@ -159,6 +161,45 @@ fn main() {
      exclusive: V8's sandbox requires a shared pointer compression cage."
   );
 
+  // tools/moli/build.sh can rebuild the GN bridge objects while reusing
+  // the released engine and bindgen output.
+  if env_bool("MOLI_V8_THINLTO") {
+    ensure_full_source_build_layout();
+    assert!(!is_asan && !is_debug() && !env_bool("RUSTY_V8_SKIP_DOWNLOAD"));
+    assert!(env::var_os("CARGO_FEATURE_USE_CUSTOM_LIBCXX").is_some());
+    let target = env::var("TARGET").unwrap();
+    // The OHOS release uses the ARM64 musl toolchain for its native objects.
+    let release_target = match target.as_str() {
+      "aarch64-unknown-linux-musl" => "aarch64-unknown-linux-ohos",
+      _ => &target,
+    };
+    assert!(
+      moli_prebuilt::install_for(release_target, true),
+      "ThinLTO requires matching Moli release assets"
+    );
+    let gn_out = configure_v8(false);
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    for path in [
+      "BUILD.gn",
+      "src",
+      "tools/moli/thinlto.py",
+      "tools/moli/binding-compiler.sh",
+    ] {
+      println!("cargo:rerun-if-changed={path}");
+    }
+    assert!(
+      with_gn_on_path(Command::new(python()))
+        .arg("tools/moli/thinlto.py")
+        .arg(release_target)
+        .arg(gn_out)
+        .arg(out)
+        .status()
+        .expect("run the ThinLTO binding build")
+        .success()
+    );
+    return;
+  }
+
   // Build from source
   if env_bool("V8_FROM_SOURCE") {
     ensure_full_source_build_layout();
@@ -174,10 +215,11 @@ fn main() {
       env::set_var("PYTHONDONTWRITEBYTECODE", "1");
     }
 
-    build_v8(is_asan);
+    let gn_out = configure_v8(is_asan);
+    build("rusty_v8", None);
     build_binding();
     if pa_bridge_requested() && !is_asan {
-      let args = fs::read_to_string(build_dir().join("gn_out/args.gn"))
+      let args = fs::read_to_string(gn_out.join("args.gn"))
         .expect("read GN configuration for the PA bridge");
       if args.lines().any(|line| {
         line.split_once('=').is_some_and(|(key, value)| {
@@ -566,7 +608,7 @@ fn explicit_linux_bindgen_args(
   args
 }
 
-fn build_v8(is_asan: bool) {
+fn configure_v8(is_asan: bool) -> PathBuf {
   unsafe {
     env::set_var("DEPOT_TOOLS_WIN_TOOLCHAIN", "0");
   }
@@ -575,8 +617,14 @@ fn build_v8(is_asan: bool) {
     download_ninja_gn_binaries();
   }
 
-  download_rust_toolchain();
-  download_gcs_dep("third_party/llvm-libclang");
+  // ARMv7 and DrumBrake builds generate their own layout headers and need
+  // the same host tools as a source build.
+  if !env_bool("MOLI_V8_THINLTO")
+    || env::var_os("MOLI_BINDINGS_CLANG").is_some()
+  {
+    download_rust_toolchain();
+    download_gcs_dep("third_party/llvm-libclang");
+  }
 
   // `#[cfg(...)]` attributes don't work as expected from build.rs -- they refer to the configuration
   // of the host system which the build.rs script will be running on. In short, `cfg!(target_<os/arch>)`
@@ -874,13 +922,17 @@ fn build_v8(is_asan: bool) {
     gn_args.push(r#"target_cpu="x86""#.to_string());
   }
 
+  if env_bool("MOLI_V8_THINLTO") {
+    gn_args.push("moli_bindings_thinlto=true".into());
+  }
+
   let gn_out = run_gn_gen(&gn_args);
   assert!(gn_out.exists());
   assert!(gn_out.join("args.gn").exists());
   if env_bool("PRINT_GN_ARGS") {
     print_gn_args(&gn_out);
   }
-  build("rusty_v8", None);
+  gn_out
 }
 
 fn print_gn_args(gn_out_dir: &Path) {
@@ -2289,19 +2341,7 @@ fn python() -> String {
   env::var("PYTHON").unwrap_or_else(|_| "python3".to_owned())
 }
 
-type NinjaEnv = Vec<(String, String)>;
-
-fn ninja(gn_out_dir: &Path, maybe_env: Option<NinjaEnv>) -> Command {
-  let cmd_string = env::var("NINJA").unwrap_or_else(|_| "ninja".to_owned());
-  let mut cmd = Command::new(&cmd_string);
-  cmd.arg("-C");
-  cmd.arg(gn_out_dir);
-  if !cmd_string.ends_with("autoninja")
-    && let Ok(jobs) = env::var("NUM_JOBS")
-  {
-    cmd.arg("-j");
-    cmd.arg(jobs);
-  }
+fn with_gn_on_path(mut cmd: Command) -> Command {
   // V8's metagen step runs `gn desc` itself and looks for gn only under
   // buildtools/ or on PATH, so put the gn we use first on PATH.
   if let Ok(gn) = env::var("GN")
@@ -2313,6 +2353,22 @@ fn ninja(gn_out_dir: &Path, maybe_env: Option<NinjaEnv>) -> Command {
       paths.extend(env::split_paths(&path));
     }
     cmd.env("PATH", env::join_paths(paths).unwrap());
+  }
+  cmd
+}
+
+type NinjaEnv = Vec<(String, String)>;
+
+fn ninja(gn_out_dir: &Path, maybe_env: Option<NinjaEnv>) -> Command {
+  let cmd_string = env::var("NINJA").unwrap_or_else(|_| "ninja".to_owned());
+  let mut cmd = with_gn_on_path(Command::new(&cmd_string));
+  cmd.arg("-C");
+  cmd.arg(gn_out_dir);
+  if !cmd_string.ends_with("autoninja")
+    && let Ok(jobs) = env::var("NUM_JOBS")
+  {
+    cmd.arg("-j");
+    cmd.arg(jobs);
   }
   if let Some(env) = maybe_env {
     for item in env {

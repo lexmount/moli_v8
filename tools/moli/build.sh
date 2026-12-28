@@ -3,6 +3,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 target=${1:?expected a release target}
+mode=${2:-}
+if [[ $# -gt 2 || (-n $mode && $mode != --bindings-thinlto) ]]; then
+    echo "usage: $0 TARGET [--bindings-thinlto]" >&2
+    exit 2
+fi
 variant=$(awk -v target="$target" '$1 == target {print $3}' tools/moli/targets.txt)
 case "$variant" in
     ptrcomp) suffix=_ptrcomp; compressed=true ;;
@@ -17,7 +22,26 @@ rustup target add "$cargo_target"
 v8_version=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
 work="$PWD/target/moli-$target"
 mkdir -p "$work" dist
-export CARGO_TARGET_DIR=target V8_FROM_SOURCE=1
+export CARGO_TARGET_DIR=target
+unset MOLI_V8_THINLTO
+if [[ $mode == --bindings-thinlto ]]; then
+    : "${CLANG_BASE_PATH:?Set CLANG_BASE_PATH to the LLVM installation matching rustc}"
+    if [[ ${OS:-} == Windows_NT ]]; then
+        export PATH="$(cygpath -u "$CLANG_BASE_PATH")/bin:$PATH"
+    else
+        export PATH="$CLANG_BASE_PATH/bin:$PATH"
+    fi
+    python3 tools/moli/thinlto.py --check-tools
+    # These configurations generate layouts on the host. Use Chromium's
+    # pinned toolchain for the generators, and LLVM matching rustc for the
+    # bridge translation units. The other builds use checked-in headers.
+    case "$target" in
+        armv7-*|*-apple-ios*|*-ohos)
+            export MOLI_BINDINGS_CLANG="$CLANG_BASE_PATH/bin/clang++"
+            unset CLANG_BASE_PATH
+            ;;
+    esac
+fi
 use_python() {
     mkdir -p "$work/bin"
     ln -sfn "$1" "$work/bin/python"
@@ -60,17 +84,6 @@ case "$target" in
         ;;
 esac
 
-# A release must carry the same third-party notices that mobile consumers ship.
-cmp LICENSE moli-licenses/rusty_v8
-for file in v8/LICENSE*; do cmp "$file" "moli-licenses/${file##*/}"; done
-for lib in libc++ libc++abi; do cmp "third_party/$lib/src/LICENSE.TXT" "moli-licenses/$lib"; done
-
-# Match third_party/icu/BUILD.gn. Moli decodes web inputs with encoding_rs.
-case "$target" in
-    *-android) icu=android ;;
-    *-apple-ios*) icu=ios ;;
-    *) icu=common ;;
-esac
 if [[ $target == x86_64-unknown-linux-gnu ]]; then
     # The startup option defaults in the bridge track MainPartitionConstructor.
     # Review those defaults when rolling the PartitionAlloc gitlink.
@@ -83,6 +96,34 @@ if [[ $target == x86_64-unknown-linux-gnu ]]; then
     export GN_ARGS="${GN_ARGS:-} moli_build_pa_thread_cache=true"
 fi
 
+args=(--locked --release --target "$cargo_target")
+if [[ $variant == ptrcomp ]]; then args+=(--features v8_enable_pointer_compression); fi
+
+if [[ $mode == --bindings-thinlto ]]; then
+    # Keep generated files and output assets away from the release job.
+    export CARGO_TARGET_DIR="target/thinlto/$target" MOLI_V8_THINLTO=1
+    if [[ -n ${MOLI_BINDINGS_CLANG:-} ]]; then
+        export GN_ARGS="${GN_ARGS:-} cc_wrapper=\"$PWD/tools/moli/binding-compiler.sh\""
+    else
+        export GN_ARGS="${GN_ARGS:-} rust_sysroot_absolute=\"$(rustc --print sysroot | tr '\\' '/')\" rustc_version=\"$(rustc -V | cut -d' ' -f2)\""
+    fi
+    cargo check "${args[@]}" --message-format=json-render-diagnostics > "$work/check.json"
+    python3 tools/moli/thinlto.py --package "$target" "$work/check.json"
+    exit 0
+fi
+export V8_FROM_SOURCE=1
+
+# A release must carry the same third-party notices that mobile consumers ship.
+cmp LICENSE moli-licenses/rusty_v8
+for file in v8/LICENSE*; do cmp "$file" "moli-licenses/${file##*/}"; done
+for lib in libc++ libc++abi; do cmp "third_party/$lib/src/LICENSE.TXT" "moli-licenses/$lib"; done
+
+# Match third_party/icu/BUILD.gn. Moli decodes web inputs with encoding_rs.
+case "$target" in
+    *-android) icu=android ;;
+    *-apple-ios*) icu=ios ;;
+    *) icu=common ;;
+esac
 if [[ -z ${MOLI_ICU_DATA_DIR:-} ]]; then
     MOLI_ICU_DATA_DIR="$work/icu"
     tools/moli/prepare-icu.sh "$MOLI_ICU_DATA_DIR"
@@ -93,8 +134,6 @@ trap 'mv "$work/icu-original.dat" "$data"' EXIT
 cp "$MOLI_ICU_DATA_DIR/$icu/icudtl.dat" "$data"
 
 # GN builds the bridges with V8's C++ ABI. Cargo also emits the matching bindings.
-args=(--locked --release --target "$cargo_target")
-if [[ $variant == ptrcomp ]]; then args+=(--features v8_enable_pointer_compression); fi
 cargo build "${args[@]}"
 gn="target/$cargo_target/release/gn_out"
 [[ -f "$gn/args.gn" ]] || gn="target/$cargo_target/release/build/gn_out"

@@ -1,10 +1,13 @@
 # Copyright 2018-2019 the Deno authors. All rights reserved. MIT license.
+import("//build/config/host_byteorder.gni")
+import("//build/toolchain/toolchain.gni")
+
 declare_args() {
   # Build the optional ABI only. The process owner must activate it at runtime.
   moli_build_pa_thread_cache = false
+  # Only compile the C++ bridge objects for use with the prebuilt engine.
+  moli_bindings_thinlto = false
 }
-
-import("//build/config/host_byteorder.gni")
 
 static_library("rusty_v8") {
   complete_static_lib = true
@@ -37,11 +40,6 @@ static_library("rusty_v8") {
     # reach us through //v8:v8.
     "//v8:v8_internal_headers",
   ]
-  configs -= [
-    "//build/config/compiler:default_init_stack_vars",
-    "//build/config/compiler:thin_archive",
-  ]
-  configs += [ ":rusty_v8_config" ]
   if (moli_build_pa_thread_cache) {
     assert(is_linux && current_cpu == "x64" && !is_component_build,
            "The Moli PA bridge requires a static x64 GNU/Linux archive")
@@ -50,6 +48,16 @@ static_library("rusty_v8") {
     # buildflags of the exact same PA build as //v8:v8_internal_headers.
     deps += [ "//third_party/partition_alloc/src/partition_alloc" ]
   }
+  if (moli_bindings_thinlto) {
+    # Skip the V8 snapshot when reusing a prebuilt engine.
+    deps -= [ "//v8:v8" ]
+    assert(is_clang)
+  }
+  configs -= [
+    "//build/config/compiler:default_init_stack_vars",
+    "//build/config/compiler:thin_archive",
+  ]
+  configs += [ ":rusty_v8_config" ]
 }
 
 config("rusty_v8_config") {
@@ -58,6 +66,19 @@ config("rusty_v8_config") {
     "//v8:toolchain",
     "//v8:features",
   ]
+  if (moli_bindings_thinlto) {
+    cflags_cc = [ "-flto=thin" ]
+    if (use_musl && current_toolchain == default_toolchain) {
+      # The OHOS release uses a musl sysroot. Chromium still puts the GNU
+      # triple in cflags. Match the Rust app's LLVM triple in the bridge.
+      assert(current_cpu == "arm64")
+      cflags_cc += [ "--target=aarch64-unknown-linux-ohos" ]
+    }
+    if (current_cpu == "x64" && !is_apple) {
+      # Rust's x86-64 baseline lacks Chromium's SSE3 requirement.
+      cflags_cc += [ "-mno-sse3" ]
+    }
+  }
   cflags = []
   if (is_win) {
     # The `/Zl` ("omit default library name") flag makes the compiler produce
