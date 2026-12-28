@@ -21,11 +21,12 @@ for pointer compression. All x86_64 and aarch64 releases use the shared
 compression cage. ARMv7 uses native 32-bit pointers. The release script checks
 the GN setting against the selected archive variant.
 
-Pointer compression and the allocator are configured separately. GNU/Linux
-x86_64 and aarch64 and both macOS builds include the PartitionAlloc shim.
-Windows keeps the host CRT allocator, Android links outside GN without malloc
-wrapping, and OHOS uses musl without the glibc IFUNC headers. The V8 sandbox
-stays disabled because Moli passes Rust-owned buffers to V8.
+Pointer compression and the allocator are configured separately. All 12
+targets package PA. GNU/Linux glibc and macOS use the malloc shim, including
+32-bit ARMv7 where V8 cannot use the shared cage. Windows and mobile SDKs
+provide a dedicated Rust heap to avoid interposing on the host CRT, malloc
+zone or loader. On OHOS the PA build excludes glibc IFUNC and MTE paths.
+The V8 sandbox stays disabled because Moli passes Rust-owned buffers to V8.
 
 The release workflow prepares Chromium's common, Android and iOS ICU
 packages once on Linux. It removes the legacy `.cnv` tables because Moli
@@ -46,11 +47,11 @@ The manifest check rejects missing or extra archives.
 
 Cargo consumers using `-C linker-plugin-lto` get the mixed archive. Use a
 Rust compiler and final linker with LLVM 23 support. Consumers without
-that flag continue to use the existing engine release. Targets marked
-`pa` provide the
-[PartitionAlloc thread cache API](tools/moli/partition-alloc.md) in the
-mixed archive. The r7 engine predates the bridge. Only the standalone
-process owner may enable the cache, before starting workers.
+that flag continue to use the existing engine release. The mixed archives
+include the [PartitionAlloc thread cache API](tools/moli/partition-alloc.md)
+and build PA at the pinned revision for engines without it. The r7 engine
+predates the bridge. Consumers must respect the allocator ownership model
+listed in the target matrix.
 
 Moli sets `MOLI_V8_REQUIRE_THINLTO=1` for its prebuilt dependency. If
 `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS` replaces the workspace flags,
@@ -213,10 +214,9 @@ tools/moli/build.sh "$target" --bindings-thinlto
 ```
 
 This loads the engine named by `tools/moli/engine-tag`. The platform setup
-needs the pinned submodules, headers and target SDK. GN rebuilds the 13 C++
-bridges and their generated header dependencies. 64-bit GNU/Linux and
-macOS builds add
-the thread cache bridge. The build checks pointer compression, LLVM triples,
+needs the pinned submodules, headers and target SDK. GN rebuilds the 13 V8
+bridges plus the PA thread cache bridge. It adds native PA objects only to
+the six r7 engines that lack PA. The build checks pointer compression, LLVM triples,
 ThinLTO summaries, C exports and archive membership.
 
 The directory `target/thinlto/$target/dist` contains the LLVM 23 archive,
