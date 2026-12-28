@@ -232,11 +232,11 @@ cargo test --locked --release --target "$target" \
   --features v8_enable_pointer_compression --test test_callback_return_slots
 ```
 
-For an MSVC host, select `rust-lld` as the linker. On macOS, target macOS
-13 or later and select
-`ld64.lld` from the matching LLVM installation. The crate links Foundation
-for V8 and Security for PA. If the final Rust executable
-also uses `-C linker-plugin-lto`, the macOS step in the binding workflow
+On Linux arm64, select the LLD bundled with rustc as shown in the binding
+workflow. On MSVC, select `rust-lld` and disable `prefer-dynamic` when
+compiling proc macros with linker plugin LTO. On macOS, target macOS 13
+or later and select a matching `ld64.lld`. The crate links Foundation for
+V8 and Security for PA. For `-C linker-plugin-lto`, the macOS workflow
 shows how to translate rustc's GNU plugin options for the Mach-O linker.
 
 Earlier Rust bindings could mark the callback frame read-only and lose

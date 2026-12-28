@@ -152,6 +152,12 @@ jobs:
           args=(--locked --release --features v8_enable_pointer_compression,moli_pa_thread_cache)
           expected=enabled
           case "$RUNNER_OS" in
+            Linux)
+              # On arm64 the native GCC driver may select GNU ld, which
+              # cannot consume the Rust object files produced here.
+              lld="$(dirname "$(rustc --print target-libdir)")/bin/gcc-ld"
+              export RUSTFLAGS="$RUSTFLAGS -C link-arg=-fuse-ld=lld -C link-arg=-B$lld/"
+              ;;
             Windows)
               # Exercise host proc macros too, as in an ordinary Cargo build.
               export RUSTFLAGS="$RUSTFLAGS -C linker=rust-lld -C prefer-dynamic=no"
