@@ -154,6 +154,14 @@ jobs:
           pattern: v8-*
           merge-multiple: true
           path: dist
+      - name: Verify each binding artifact against the original build manifest
+        if: needs.plan.outputs.rebuild == 'false'
+        run: |
+          cd dist
+          while read -r target _; do
+            sha256sum --strict --check "SHA256SUMS.$target"
+            rm "SHA256SUMS.$target"
+          done < ../tools/moli/targets.txt
       - name: Verify the full release before publishing
         run: |
           python3 tools/moli/release.py --verify dist
