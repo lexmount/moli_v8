@@ -142,10 +142,28 @@ def package(target, messages):
     out, = (Path(item["out_dir"]) for item in runs
             if item.get("reason") == "build-script-executed"
             and (Path(item["out_dir"]) / "native").is_dir())
-    binding, archive = assets(config, thinlto=True)
-    library = "rusty_v8.lib" if target.endswith("-windows-msvc") else "librusty_v8.a"
     dest = Path("target/thinlto") / target / "dist"
-    dest.mkdir(exist_ok=True)
+    # Never upload leftovers from a previous variant or a failed package.
+    # Build on the same filesystem and keep the last good output until ready.
+    with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
+        stage = Path(temp) / "dist"
+        stage.mkdir()
+        write_package(config, out, stage)
+        previous = Path(temp) / "previous"
+        if dest.exists():
+            dest.rename(previous)
+        try:
+            stage.rename(dest)
+        except OSError:
+            if previous.exists():
+                previous.rename(dest)
+            raise
+    print(f"Prepared {dest}")
+
+
+def write_package(config, out, dest):
+    binding, archive = assets(config, thinlto=True)
+    library = "rusty_v8.lib" if config["target"].endswith("-windows-msvc") else "librusty_v8.a"
     shutil.copyfile(out / "src_binding.rs", dest / binding)
     if config["pa"]:
         marker = b"// moli-v8: pa-thread-cache-v1"
@@ -158,7 +176,6 @@ def package(target, messages):
         for name in (binding, archive):
             with (dest / name).open("rb") as f:
                 print(hashlib.file_digest(f, "sha256").hexdigest(), name, sep="  ", file=sums)
-    print(f"Prepared {dest}")
 
 
 if __name__ == "__main__":
