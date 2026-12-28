@@ -12,9 +12,11 @@ on:
       - src/**
       - tools/moli/**
       - patches/ohos-pa-musl.patch
+      - patches/ios-explicit-pa-zone.patch
       - tools/prepare_moli_v8.sh
       - tests/test_callback_return_slots.rs
       - examples/pa_thread_cache.rs
+      - examples/pa_ios.c
   workflow_dispatch:
   workflow_call:
 
@@ -123,21 +125,46 @@ jobs:
           export PATH="$CLANG_BASE_PATH/bin:$PATH"
           zstd -qdc target/thinlto/"$TARGET"/dist/*.zst > "$RUNNER_TEMP/engine.a"
           args=()
-          for op in enable next_purge_us periodic_purge purge_all alloc free; do
+          for op in enable next_purge_us periodic_purge purge_all; do
             args+=(-u "moli_v8_pa_${op}_v1")
           done
-          # The cross sysroot for OHOS supplies headers but not the host app
-          # libraries. Resolve all PA and custom libc++ references here.
-          ld.lld -r "${args[@]}" "$RUNNER_TEMP/engine.a" -o "$RUNNER_TEMP/pa.o"
-          llvm-nm -uC "$RUNNER_TEMP/pa.o" > "$RUNNER_TEMP/undefined.txt"
-          if grep -E 'moli_v8_pa_|partition_alloc::|allocator_shim::|std::__Cr::' "$RUNNER_TEMP/undefined.txt"; then
-            exit 1
-          fi
           if [[ $TARGET == *-android ]]; then
+            # Use the exact wrap set from the pinned PA checkout.
+            mapfile -t wraps < <(sed -n 's/.*"\(-Wl,-wrap,[a-z_]*\)".*/\1/p' third_party/partition_alloc/src/partition_alloc/BUILD.gn)
+            test "${#wraps[@]}" -eq 16
             ndk="$PWD/target/moli-$TARGET/android-ndk-r28c/toolchains/llvm/prebuilt/linux-x86_64"
             "$ndk/bin/${TARGET}28-clang" --ld-path="$CLANG_BASE_PATH/bin/ld.lld" -shared -Wl,-z,defs \
-              "$RUNNER_TEMP/pa.o" -ldl -lm -o "$RUNNER_TEMP/libpa.so"
+              "${wraps[@]}" "${args[@]}" "$RUNNER_TEMP/engine.a" -ldl -lm -o "$RUNNER_TEMP/libpa.so"
+            llvm-nm --defined-only "$RUNNER_TEMP/libpa.so" > "$RUNNER_TEMP/defined.txt"
+            grep -E ' [tT] __wrap_malloc$' "$RUNNER_TEMP/defined.txt"
+          else
+            # The OHOS cross sysroot supplies headers but not the host SDK.
+            ld.lld -r "${args[@]}" -u moli_v8_pa_alloc_v1 -u moli_v8_pa_free_v1 \
+              "$RUNNER_TEMP/engine.a" -o "$RUNNER_TEMP/pa.o"
+            llvm-nm -uC "$RUNNER_TEMP/pa.o" > "$RUNNER_TEMP/undefined.txt"
+            if grep -E 'moli_v8_pa_|partition_alloc::|allocator_shim::|std::__Cr::' "$RUNNER_TEMP/undefined.txt"; then
+              exit 1
+            fi
           fi
+      - name: Test both iOS allocator ownership modes on the simulator
+        if: matrix.target == 'aarch64-apple-ios-sim'
+        run: |
+          zstd -qdc target/thinlto/"$TARGET"/dist/*.zst > "$RUNNER_TEMP/engine.a"
+          lld="$(dirname "$(rustc --print target-libdir)")/bin/gcc-ld/ld64.lld"
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for r in sorted(devices, reverse=True) if "iOS" in r
+                     for d in devices[r] if d["name"].startswith("iPhone")))')
+          xcrun simctl bootstatus "$device" -b
+          for own in 0 1; do
+            out="$RUNNER_TEMP/pa-$own"
+            xcrun --sdk iphonesimulator clang -target arm64-apple-ios14.0-simulator -fuse-ld=lld --ld-path="$lld" \
+              -DOWN_ZONE="$own" examples/pa_ios.c "$RUNNER_TEMP/engine.a" -lc++ -lobjc \
+              -framework CoreFoundation -framework Foundation -framework Security -framework UIKit -o "$out"
+            codesign --force --sign - "$out"
+            xcrun simctl spawn "$device" "$out"
+          done
       - name: Keep the original checksums unique when merging target artifacts
         run: |
           cd "target/thinlto/$TARGET/dist"
@@ -199,7 +226,7 @@ jobs:
               ;;
             Windows)
               # Exercise host proc macros too, as in an ordinary Cargo build.
-              export RUSTFLAGS="$RUSTFLAGS -C linker=rust-lld -C prefer-dynamic=no"
+              export RUSTFLAGS="$RUSTFLAGS -C linker=rust-lld -C prefer-dynamic=no -Ctarget-feature=+crt-static"
               ;;
             macOS)
               export MACOSX_DEPLOYMENT_TARGET=13.0
