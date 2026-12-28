@@ -41,12 +41,9 @@ static_library("rusty_v8") {
     "//v8:v8_internal_headers",
   ]
   if (moli_build_pa_thread_cache) {
-    assert(!is_component_build)
-    # Independent of v8_enable_partition_alloc. In particular, 32-bit V8
-    # has no shared pointer cage, but PA supports a 32-bit allocator.
-    if (is_android || use_musl) {
-      defines = [ "MOLI_PA_PRIVATE_ROOT" ]
-    }
+    # Separate from V8's shared pointer cage. ARMv7 uses 32-bit pointers.
+    assert(!is_component_build && (is_mac || is_win || (is_linux && !use_musl)),
+           "The PA bridge requires a standalone desktop malloc shim")
     sources += [ "src/partition_alloc_thread_cache.cc" ]
     # This group exports allocator_core, allocator_shim and the generated
     # buildflags of the exact same PA build as //v8:v8_internal_headers.

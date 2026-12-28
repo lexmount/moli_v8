@@ -87,7 +87,7 @@ case "$target" in
         ;;
 esac
 
-if [[ $allocator == shim || $allocator == private ]]; then
+if [[ $allocator == pa ]]; then
     # The startup option defaults in the bridge track MainPartitionConstructor.
     # Review those defaults when rolling the PartitionAlloc gitlink.
     pa_pin=566ebad54d97777c36615883259a9f9d2c106d37
@@ -97,14 +97,6 @@ if [[ $allocator == shim || $allocator == private ]]; then
         exit 1
     fi
     export GN_ARGS="${GN_ARGS:-} moli_build_pa_thread_cache=true use_partition_alloc=true"
-    if [[ $allocator == private ]]; then
-        # Static SDKs must not replace malloc in a host app.
-        export GN_ARGS="$GN_ARGS use_allocator_shim=false use_partition_alloc_as_malloc=false"
-    elif [[ $target == *-apple-ios* ]]; then
-        # The app explicitly installs the zone. Headless only calls the heap
-        # through Rust, even if the SDK archive is force-loaded.
-        export GN_ARGS="$GN_ARGS use_allocator_shim=true use_partition_alloc_as_malloc=true"
-    fi
 fi
 
 args=(--locked --release --target "$cargo_target")
@@ -193,7 +185,7 @@ PYTHON
 base="${suffix}_release_$target"
 zstd -q --single-thread -19 -f "$gn/obj/$name.$ext" -o "dist/$name$base.$ext.zst"
 cp "$gn/src_binding.rs" "dist/src_binding$base.rs"
-if [[ $allocator == shim || $allocator == private ]]; then
+if [[ $allocator == pa ]]; then
     # Verify each exported C entry point before advertising the ABI.
     if [[ $target == *-windows-msvc ]]; then
         llvm-ar p "$gn/obj/$name.$ext" obj/rusty_v8/partition_alloc_thread_cache.obj > "$work/pa-bridge.o"
@@ -207,9 +199,9 @@ if [[ $allocator == shim || $allocator == private ]]; then
         nm -g --defined-only "$work/pa-bridge.o" > "$work/pa-exports"
     fi
     ops=(enable next_purge_us periodic_purge purge_all)
-    if [[ $allocator == private || $target == *-windows-msvc || $target == *-apple-ios* ]]; then ops+=(alloc free); fi
+    if [[ $target == *-windows-msvc ]]; then ops+=(alloc free); fi
     for op in "${ops[@]}"; do
         grep -Eq "[[:space:]]T[[:space:]]_?moli_v8_pa_${op}_v1$" "$work/pa-exports"
     done
-    printf '\n// moli-v8: pa-thread-cache-v1 %s\n' "$allocator" >> "dist/src_binding$base.rs"
+    printf '\n// moli-v8: pa-thread-cache-v1\n' >> "dist/src_binding$base.rs"
 fi

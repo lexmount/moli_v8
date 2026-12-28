@@ -1,18 +1,15 @@
-//! PartitionAlloc for standalone CLI processes and embedded SDKs.
-//!
-//! Desktop apps own their malloc shim. Mobile SDKs route Rust allocations
-//! directly to PA. Only the standalone iOS app installs the default zone.
+//! PartitionAlloc for standalone desktop processes.
 //! See `tools/moli/partition-alloc.md` for startup and maintenance.
 
 use std::time::Duration;
 
-/// Install as the global allocator in the final Rust binary or SDK. The
+/// Install as the global allocator in the final Rust binary. The
 /// shim handles system allocations on glibc and macOS. External archives
 /// without the PA bridge keep using the system allocator.
 #[cfg(not(moli_v8_pa_rust_allocator))]
 pub use std::alloc::System as Allocator;
 
-/// Route Rust to the Windows UCRT shim or an SDK heap.
+/// Route Rust to the Windows UCRT shim.
 /// Only pass pointers allocated through this allocator back to it.
 #[cfg(moli_v8_pa_rust_allocator)]
 pub struct Allocator;
@@ -76,16 +73,15 @@ pub struct ThreadCache {
   purge_all: unsafe extern "C" fn(),
 }
 
-/// Acquire maintenance ownership. On mobile the cache is initialized at
-/// shared object load or at private partition creation.
+/// Enable the thread cache in a standalone executable at process startup.
 ///
 /// # Safety
 ///
-/// With a process-wide shim or a Windows CLI, call on the main thread
-/// before starting workers. A mobile SDK must exclusively own its linked
-/// PA instance and keep it loaded for the lifetime of its threads. Never
-/// call from an allocator hook or a post-fork child. Do not run another
-/// configurator or purge schedule against the same PA instance.
+/// The executable must exclusively own the linked PA malloc shim and its
+/// thread cache indices for the whole process lifetime. Call from the main
+/// thread before starting workers, creating V8 platforms or using any other
+/// allocator configuration or cache maintenance API. Never call from an
+/// allocator hook, a library loaded by another host, or a post-fork child.
 pub unsafe fn enable_thread_cache() -> Result<ThreadCache, EnableError> {
   #[cfg(not(moli_v8_pa_thread_cache_v1))]
   {

@@ -50,12 +50,12 @@ fn clang_resource_dir(clang_bin: &Path) -> Result<String, String> {
 #[path = "tools/moli/prebuilt.rs"]
 mod moli_prebuilt;
 
-// A supported PA bridge can use a malloc shim or an isolated partition.
+// Only standalone desktop archives can provide the PA bridge.
 // A fallback archive or an explicit external library never implies support.
 fn pa_bridge_requested() -> bool {
   env::var_os("CARGO_FEATURE_MOLI_PA_THREAD_CACHE").is_some()
     && env::var("TARGET")
-      .is_ok_and(|target| moli_prebuilt::allocator(&target).is_some())
+      .is_ok_and(|target| moli_prebuilt::supports_pa_thread_cache(&target))
     && env::var_os("CARGO_FEATURE_V8_ENABLE_SANDBOX").is_none()
     && !multi_cage_requested()
     && env::var_os("CARGO_CFG_SANITIZE").is_none_or(|s| s.is_empty())
@@ -2020,7 +2020,7 @@ fn print_link_flags() {
   let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap();
   let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap();
 
-  if matches!(target_os.as_str(), "macos" | "ios") {
+  if target_os == "macos" {
     // V8 uses NSDate. PA checks MAP_JIT entitlements with SecTask.
     println!("cargo:rustc-link-lib=framework=Foundation");
     println!("cargo:rustc-link-lib=framework=Security");

@@ -11,12 +11,12 @@ TARGETS = Path(__file__).with_name("targets.txt")
 def matrix():
     configs = []
     for line in TARGETS.read_text().splitlines():
-        target, runner, variant, allocator = line.split()
-        if allocator not in ("shim", "private"):
-            raise ValueError(f"Unsupported allocator for {target}: {allocator}")
+        target, runner, variant, *options = line.split()
+        if options and options != ["pa"]:
+            raise ValueError(f"Unsupported release options for {target}: {options}")
         if variant not in ("ptrcomp", "default"):
             raise ValueError(f"Unknown variant {variant}")
-        configs.append(dict(target=target, runner=runner, variant=variant, allocator=allocator))
+        configs.append(dict(target=target, runner=runner, variant=variant, pa="pa" in options))
     if len({c["target"] for c in configs}) != len(configs):
         raise ValueError("Duplicate release target")
     return configs

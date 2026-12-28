@@ -29,12 +29,8 @@ apply_patch_if_needed() {
 }
 
 apply_patch_if_needed v8 sampler-start-calibration
-if [[ "$1" == ohos ]]; then
-  apply_patch_if_needed third_party/partition_alloc ohos-pa-musl
-fi
 if [[ "$1" == ios ]]; then
   apply_patch_if_needed build xcode27-host-linker
-  apply_patch_if_needed third_party/partition_alloc ios-explicit-pa-zone
   apply_patch_if_needed v8 ios-cage-reservation
 fi
 if [[ "$1" == ios || "$1" == ohos ]]; then

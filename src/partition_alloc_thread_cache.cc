@@ -15,73 +15,6 @@
 #error "The Moli bridge requires GN and PartitionAlloc thread cache support"
 #endif
 
-#if PA_BUILDFLAG(IS_ANDROID)
-#include <unistd.h>
-#endif
-
-namespace {
-void ConfigureRendererCache() {
-  auto limit = partition_alloc::kThreadCacheLargeSizeThreshold;
-#if PA_BUILDFLAG(IS_ANDROID)
-  // Chromium leaves the small bucket limit on devices below 3.2 GiB.
-  const auto pages = sysconf(_SC_PHYS_PAGES);
-  const auto page_size = sysconf(_SC_PAGESIZE);
-  if (pages <= 0 || page_size <= 0 ||
-      static_cast<double>(pages) * page_size < 3.2 * (1ULL << 30)) {
-    limit = partition_alloc::kThreadCacheDefaultSizeThreshold;
-  }
-#endif
-  partition_alloc::ThreadCache::SetLargestCachedSize(limit);
-}
-}  // namespace
-
-#if defined(MOLI_PA_PRIVATE_ROOT)
-#if PA_BUILDFLAG(USE_ALLOCATOR_SHIM) || PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
-#error "A private PA root must not interpose on the host allocator"
-#endif
-#include "partition_alloc/partition_alloc_base/no_destructor.h"
-
-namespace {
-// These targets have no PA malloc shim. Index 0 belongs to this partition.
-// Never tear down the root: Rust destructors can run after C++ exit handlers.
-partition_alloc::PartitionRoot& RustRoot() {
-  static partition_alloc::internal::base::NoDestructor<partition_alloc::PartitionRoot>
-      root([] {
-        partition_alloc::PartitionOptions options;
-        options.thread_cache_index = 0;
-        // An SDK can be entered concurrently on any thread. Enable caching
-        // before publishing its root, without reconfiguring the host.
-        options.thread_cache = partition_alloc::PartitionOptions::kEnabled;
-        return options;
-      }());
-  return *root;
-}
-}  // namespace
-
-extern "C" void* moli_v8_pa_alloc_v1(std::size_t size, std::size_t alignment) {
-  constexpr auto flags = partition_alloc::AllocFlags::kReturnNull;
-  if (alignment <= partition_alloc::internal::kAlignment)
-    return RustRoot().Alloc<flags>(size, "Rust");
-  // Rust routes greater alignments through System for both alloc and free.
-  static_assert(partition_alloc::internal::kMaxSupportedAlignment >= 512 * 1024);
-  if (alignment > 512 * 1024) return nullptr;
-  return RustRoot().AlignedAlloc<flags>(alignment, size);
-}
-
-extern "C" void moli_v8_pa_free_v1(void* ptr, std::size_t) {
-  RustRoot().Free(ptr);
-}
-
-extern "C" bool moli_v8_pa_enable_v1() {
-  auto& root = RustRoot();
-  ConfigureRendererCache();
-  // Verify allocation went through the live thread cache on this thread.
-  void* probe = root.Alloc(64, "Rust PA startup");
-  root.Free(probe);
-  return root.thread_cache_for_testing() != nullptr;
-}
-
-#else
 #if PA_BUILDFLAG(IS_WIN)
 #include "partition_alloc/partition_address_space.h"
 #endif
@@ -92,9 +25,8 @@ extern "C" bool moli_v8_pa_enable_v1() {
 #error "Standalone Moli requires the PA malloc shim"
 #endif
 
-#if PA_BUILDFLAG(IS_WIN) || PA_BUILDFLAG(IS_IOS)
-// Rust's System uses HeapAlloc on Windows. On iOS a static SDK must work
-// even when the app keeps its system zone. Both call PA directly.
+#if PA_BUILDFLAG(IS_WIN)
+// Rust's System uses HeapAlloc. Route it to the same PA shim as the CRT.
 extern "C" void* moli_v8_pa_alloc_v1(std::size_t size, std::size_t alignment) {
   if (alignment <= partition_alloc::internal::kAlignment)
     return allocator_shim::UncheckedAlloc(size);
@@ -107,10 +39,8 @@ extern "C" void moli_v8_pa_free_v1(void* ptr, std::size_t alignment) {
   else
     allocator_shim::UncheckedAlignedFree(ptr);
 }
-#endif
 
 namespace {
-#if PA_BUILDFLAG(IS_WIN)
 // Verify actual final-link resolution, including operator new from the
 // C++ runtime. Volatile function pointers prevent allocation elision.
 bool CheckNativeHeap() {
@@ -126,9 +56,11 @@ bool CheckNativeHeap() {
   ::operator delete(cpp_block);
   return ok;
 }
+}  // namespace
 #endif
 
-bool ConfigureMalloc() {
+// Call once on the main thread before starting workers.
+extern "C" bool moli_v8_pa_enable_v1() {
   using Malloc = allocator_shim::internal::PartitionAllocMalloc;
 #if PA_BUILDFLAG(IS_MAC)
   // The Apple shim installs its malloc zone in a startup constructor.
@@ -166,7 +98,9 @@ bool ConfigureMalloc() {
   for (std::size_t i = 0; i < allocator_shim::kNumPartitions; ++i) {
     Malloc::Allocator(i)->EnableThreadCacheIfSupported();
   }
-  ConfigureRendererCache();
+  // Match the Chromium foreground renderer limit of 32 KiB.
+  partition_alloc::ThreadCache::SetLargestCachedSize(
+      partition_alloc::kThreadCacheLargeSizeThreshold);
   if (!Malloc::Allocator(0)->thread_cache_for_testing()) return false;
 #if PA_BUILDFLAG(IS_WIN)
   return CheckNativeHeap();
@@ -174,25 +108,6 @@ bool ConfigureMalloc() {
   return true;
 #endif
 }
-
-#if PA_BUILDFLAG(IS_IOS)
-// An iOS SDK's first call can happen concurrently on arbitrary host
-// threads. This initializes PA only. Installing the iOS zone is app-owned.
-bool mobile_cache_ready = false;
-__attribute__((constructor)) void InitializeMobileHeap() {
-  mobile_cache_ready = ConfigureMalloc();
-}
-#endif
-}  // namespace
-
-extern "C" bool moli_v8_pa_enable_v1() {
-#if PA_BUILDFLAG(IS_IOS)
-  return mobile_cache_ready;
-#else
-  return ConfigureMalloc();
-#endif
-}
-#endif
 
 extern "C" std::int64_t moli_v8_pa_next_purge_us_v1() {
   return partition_alloc::ThreadCache::

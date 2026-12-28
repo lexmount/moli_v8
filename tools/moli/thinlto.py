@@ -69,25 +69,6 @@ def exports(path):
     }
 
 
-def remove_ios_pa(archive, names):
-    # r7 has PA without the Apple shim. Changing the buildflags requires
-    # replacing allocator_base and allocator_core too. Match their exact
-    # contiguous block in both pinned slices. Darwin permits duplicates,
-    # including time.o and cpu.o outside this block.
-    first = names.index("check.o")
-    end = names.index("empty.o", first) + 1
-    old = names[first:end]
-    digest = hashlib.sha256("\n".join(old).encode()).hexdigest()
-    if digest != "596751f911cdd73d5669e0db51b43eac4d2359b45f427c39aef7165540255ec0":
-        raise ValueError("Unexpected PA objects in the iOS engine")
-    groups = {}
-    for name in old:
-        groups.setdefault(names[:first].count(name) + 1, []).append(name)
-    for occurrence, group in groups.items():
-        subprocess.run(["llvm-ar", "dN", str(occurrence), archive, *group], check=True)
-    del names[first:end]
-
-
 def rebuild(target, gn, out):
     config, = (entry for entry in matrix() if entry["target"] == target)
     compressed = "true" if config["variant"] == "ptrcomp" else "false"
@@ -108,36 +89,31 @@ def rebuild(target, gn, out):
                 if name.endswith((".o", ".obj"))]
 
     objects = object_files("//:rusty_v8")
-    # The verified r7 engine has the allocator on macOS, iOS and glibc
-    # x64/ARM64. Only add native objects to archives without a PA implementation.
-    engine_pa = target.endswith(("-unknown-linux-gnu", "-apple-darwin", "-apple-ios", "-apple-ios-sim"))
-    if ("partition_root.o" in names) != engine_pa or ("thread_cache.o" in names) != engine_pa:
-        raise ValueError("Unexpected PartitionAlloc contents in the pinned engine")
+    # Keep the mobile engine unchanged. ARMv7 and Windows need the
+    # native allocator as well as the new thread cache entry points.
     extra = []
-    ios = "-apple-ios" in target
-    if not engine_pa or ios:
-        parts = ["allocator_base", "allocator_core"]
-        if config["allocator"] == "shim":
-            parts.append("allocator_shim")
-        for part in parts:
+    if config["pa"] and (win or target.startswith("armv7-")):
+        if any(Path(n).stem == "partition_root" for n in names):
+            raise ValueError("Unexpected PA in the pinned native engine")
+        for part in ("allocator_base", "allocator_core", "allocator_shim"):
             extra.extend(object_files("//third_party/partition_alloc/src/partition_alloc:" + part))
         if not any(Path(obj).stem == "thread_cache" for obj in extra):
             raise ValueError("No native thread cache implementation")
 
     pa = "obj/rusty_v8/partition_alloc_thread_cache.obj" if win else "partition_alloc_thread_cache.o"
+    if not config["pa"]:
+        pa = None
     members = objects if win else [Path(obj).name for obj in objects]
-    if pa not in members:
+    if pa and pa not in members:
         raise ValueError("Missing PartitionAlloc thread cache bridge")
     missing = [name for name in members if names.count(name) != int(name != pa)]
-    if len(members) != 14 or len(set(members)) != len(members) or missing:
+    if len(members) != 13 + bool(pa) or len(set(members)) != len(members) or missing:
         raise ValueError(f"Unexpected GN objects {members}, incorrect archive entries: {missing}")
     subprocess.run([os.environ.get("NINJA", "ninja"), "-C", gn, "-j",
                     os.environ.get("NUM_JOBS", "4"), *objects, *extra], check=True)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         archive = Path(tmp) / library
         shutil.copyfile(native, archive)
-        if ios:
-            remove_ios_pa(archive, names)
         for name, obj in zip(members, objects):
             path = gn / obj
             ir = run("llvm-dis", "-o", "-", path)
@@ -149,7 +125,7 @@ def rebuild(target, gn, out):
                 prefix = "_" if "-apple-" in target else ""
                 before = {f"{prefix}moli_v8_pa_{op}_v1" for op in
                           ("enable", "next_purge_us", "periodic_purge", "purge_all")}
-                if win or ios or config["allocator"] == "private":
+                if win:
                     before.update(f"{prefix}moli_v8_pa_{op}_v1" for op in ("alloc", "free"))
                 names.append(name)
             else:
@@ -215,9 +191,11 @@ def write_package(config, out, dest):
     binding, archive = assets(config, thinlto=True)
     library = "rusty_v8.lib" if config["target"].endswith("-windows-msvc") else "librusty_v8.a"
     shutil.copyfile(out / "src_binding.rs", dest / binding)
-    marker = f"// moli-v8: pa-thread-cache-v1 {config['allocator']}"
-    with (dest / binding).open("ab") as f:
-        f.write(f"\n{marker}\n".encode())
+    if config["pa"]:
+        marker = b"// moli-v8: pa-thread-cache-v1"
+        if not (dest / binding).read_bytes().rstrip().endswith(marker):
+            with (dest / binding).open("ab") as f:
+                f.write(b"\n" + marker + b"\n")
     subprocess.run(["zstd", "-q", "--single-thread", "-19", "-f",
                     out / library, "-o", dest / archive], check=True)
     with (dest / "SHA256SUMS").open("w", encoding="utf-8", newline="\n") as sums:
