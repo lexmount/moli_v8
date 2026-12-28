@@ -50,13 +50,12 @@ fn clang_resource_dir(clang_bin: &Path) -> Result<String, String> {
 #[path = "tools/moli/prebuilt.rs"]
 mod moli_prebuilt;
 
-// Only the tested standalone variant has the optional process-owner ABI.
+// A supported PA bridge can use a malloc shim or an isolated partition.
 // A fallback archive or an explicit external library never implies support.
 fn pa_bridge_requested() -> bool {
   env::var_os("CARGO_FEATURE_MOLI_PA_THREAD_CACHE").is_some()
     && env::var("TARGET")
-      .is_ok_and(|target| moli_prebuilt::supports_pa_thread_cache(&target))
-    && env::var_os("CARGO_FEATURE_V8_ENABLE_POINTER_COMPRESSION").is_some()
+      .is_ok_and(|target| moli_prebuilt::allocator(&target).is_some())
     && env::var_os("CARGO_FEATURE_V8_ENABLE_SANDBOX").is_none()
     && !multi_cage_requested()
     && env::var_os("CARGO_CFG_SANITIZE").is_none_or(|s| s.is_empty())
@@ -68,6 +67,7 @@ fn main() {
   println!("cargo:rerun-if-changed=build.rs");
   println!("cargo:rerun-if-changed=BUILD.gn");
   println!("cargo:rustc-check-cfg=cfg(moli_v8_pa_thread_cache_v1)");
+  println!("cargo:rustc-check-cfg=cfg(moli_v8_pa_private)");
   // The upstream binding and every Moli-owned bridge live under `src`. Watch
   // the directory so adding or removing an `_ext.cc` file cannot drift from
   // the compiler inputs discovered below.
@@ -228,7 +228,7 @@ fn main() {
           key.trim() == "moli_build_pa_thread_cache" && value.trim() == "true"
         })
       }) {
-        println!("cargo:rustc-cfg=moli_v8_pa_thread_cache_v1");
+        moli_prebuilt::emit_allocator(&env::var("TARGET").unwrap());
       }
     }
 

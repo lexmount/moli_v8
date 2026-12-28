@@ -5,11 +5,18 @@ const TARGETS: &str = include_str!("targets.txt");
 const ENGINE: &str = include_str!("engine-tag");
 const TAG: &str = include_str!("release-tag");
 
-pub(super) fn supports_pa_thread_cache(target: &str) -> bool {
-  TARGETS.lines().any(|line| {
+pub(super) fn allocator(target: &str) -> Option<&'static str> {
+  TARGETS.lines().find_map(|line| {
     let mut fields = line.split_whitespace();
-    fields.next() == Some(target) && fields.nth(2) == Some("pa")
+    (fields.next()? == target).then(|| fields.nth(2)).flatten()
   })
+}
+
+pub(super) fn emit_allocator(target: &str) {
+  println!("cargo:rustc-cfg=moli_v8_pa_thread_cache_v1");
+  if allocator(target) == Some("private") {
+    println!("cargo:rustc-cfg=moli_v8_pa_private");
+  }
 }
 
 fn supported(target: &str, suffix: &str) -> bool {
@@ -50,8 +57,11 @@ fn release_archive<'a>(manifest: &'a str, library: &str) -> (String, &'a str) {
   panic!("Missing archive for {library} in SHA256SUMS");
 }
 
-fn has_pa_thread_cache_v1(bindings: &str) -> bool {
-  bindings.lines().next_back() == Some("// moli-v8: pa-thread-cache-v1")
+fn has_pa_thread_cache_v1(target: &str, bindings: &str) -> bool {
+  allocator(target).is_some_and(|mode| {
+    let marker = format!("// moli-v8: pa-thread-cache-v1 {mode}");
+    bindings.lines().next_back() == Some(marker.as_str())
+  })
 }
 
 pub(super) fn requires_moli_archive() -> bool {
@@ -295,11 +305,12 @@ pub(super) fn install_for(target: &str, bindings_only: bool) -> bool {
     && pa_bridge_requested()
     && !env_bool("RUSTY_V8_SKIP_DOWNLOAD")
     && has_pa_thread_cache_v1(
+      target,
       &fs::read_to_string(&binding_path)
         .expect("read verified Moli V8 bindings"),
     )
   {
-    println!("cargo:rustc-cfg=moli_v8_pa_thread_cache_v1");
+    emit_allocator(target);
   }
   true
 }
@@ -338,22 +349,19 @@ mod tests {
   }
 
   #[test]
-  fn only_desktop_malloc_shims_offer_the_thread_cache() {
-    let mut enabled: Vec<_> = TARGETS
-      .lines()
-      .filter_map(|line| line.split_whitespace().next())
-      .filter(|target| supports_pa_thread_cache(target))
-      .collect();
-    enabled.sort_unstable();
-    assert_eq!(
-      enabled,
-      [
-        "aarch64-apple-darwin",
-        "aarch64-unknown-linux-gnu",
-        "x86_64-apple-darwin",
-        LINUX,
-      ]
-    );
+  fn every_release_has_one_allocator() {
+    assert_eq!(TARGETS.lines().count(), 12);
+    for line in TARGETS.lines() {
+      let target = line.split_whitespace().next().unwrap();
+      let shim = target.ends_with("-apple-darwin")
+        || target.ends_with("-linux-gnu")
+        || target.ends_with("-linux-gnueabihf");
+      assert_eq!(
+        allocator(target),
+        Some(if shim { "shim" } else { "private" })
+      );
+    }
+    assert_eq!(allocator("unsupported"), None);
   }
 
   #[test]
@@ -449,10 +457,19 @@ mod tests {
 
   #[test]
   fn pa_requires_the_exact_versioned_marker_at_the_end_of_the_bindings() {
-    let marked = "bindings\n// moli-v8: pa-thread-cache-v1\n";
-    assert!(has_pa_thread_cache_v1(marked));
-    assert!(!has_pa_thread_cache_v1("bindings\n"));
-    assert!(!has_pa_thread_cache_v1(&marked.replace("v1", "v10")));
-    assert!(!has_pa_thread_cache_v1(&format!("{marked}more bindings")));
+    let marked = "bindings\n// moli-v8: pa-thread-cache-v1 shim\n";
+    assert!(has_pa_thread_cache_v1(LINUX, marked));
+    let ios = "aarch64-apple-ios";
+    assert!(!has_pa_thread_cache_v1(ios, marked));
+    assert!(has_pa_thread_cache_v1(
+      ios,
+      &marked.replace("shim", "private")
+    ));
+    assert!(!has_pa_thread_cache_v1(LINUX, "bindings\n"));
+    assert!(!has_pa_thread_cache_v1(LINUX, &marked.replace("v1", "v10")));
+    assert!(!has_pa_thread_cache_v1(
+      LINUX,
+      &format!("{marked}more bindings")
+    ));
   }
 }

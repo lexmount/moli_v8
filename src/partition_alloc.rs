@@ -1,10 +1,60 @@
-//! Optional process-wide control of the standalone PartitionAlloc malloc shim.
-//! Enabling the `moli_pa_thread_cache` feature leaves allocator settings intact.
-//! A process owner may opt in once using [`enable_thread_cache`]. This uses
-//! Chromium's foreground renderer size limit for the entire process. See
-//! `tools/moli/partition-alloc.md` for the matching archive and startup example.
+//! PartitionAlloc for standalone CLI processes and embedded SDKs.
+//!
+//! On glibc and macOS the process owns a malloc shim. Windows and mobile
+//! targets expose a dedicated Rust allocator that leaves host malloc alone.
+//! See `tools/moli/partition-alloc.md` for startup and maintenance.
 
 use std::time::Duration;
+
+/// Install as the global allocator in the final Rust binary or SDK. The
+/// shim handles system allocations on glibc and macOS. External archives
+/// without the PA bridge keep using the system allocator.
+#[cfg(not(moli_v8_pa_private))]
+pub use std::alloc::System as Allocator;
+
+/// The Rust heap in this image uses a dedicated, process-lifetime PA root.
+/// No allocation from the host CRT can be passed to this allocator.
+#[cfg(moli_v8_pa_private)]
+pub struct Allocator;
+
+#[cfg(moli_v8_pa_private)]
+mod private {
+  use super::Allocator;
+  use std::alloc::{GlobalAlloc, Layout, System};
+  use std::ffi::c_void;
+
+  unsafe extern "C" {
+    fn moli_v8_pa_alloc_v1(size: usize, alignment: usize) -> *mut c_void;
+    fn moli_v8_pa_free_v1(ptr: *mut c_void);
+  }
+
+  // Bounded by kMaxSupportedAlignment in the matching C++ bridge.
+  const MAX_ALIGNMENT: usize = 512 * 1024;
+
+  // SAFETY: both methods select the same heap solely from the allocation's
+  // layout. The default realloc copies between allocations of equal alignment.
+  // PA's thread-safe partition outlives all allocations and never unwinds.
+  unsafe impl GlobalAlloc for Allocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+      if layout.align() > MAX_ALIGNMENT {
+        // SAFETY: GlobalAlloc requires a valid, nonzero layout.
+        return unsafe { System.alloc(layout) };
+      }
+      // SAFETY: the bridge supports this alignment and returns null on OOM.
+      unsafe { moli_v8_pa_alloc_v1(layout.size(), layout.align()).cast() }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+      if layout.align() > MAX_ALIGNMENT {
+        // SAFETY: alloc used System for this layout.
+        unsafe { System.dealloc(ptr, layout) };
+      } else {
+        // SAFETY: alloc obtained this live pointer from the same root.
+        unsafe { moli_v8_pa_free_v1(ptr.cast()) };
+      }
+    }
+  }
+}
 
 /// Why this process did not acquire the thread cache.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -26,15 +76,16 @@ pub struct ThreadCache {
   purge_all: unsafe extern "C" fn(),
 }
 
-/// Enable the thread cache in a standalone executable at process startup.
+/// Acquire maintenance ownership. On mobile the private allocator already
+/// uses its cache from construction, so this call just starts maintenance.
 ///
 /// # Safety
 ///
-/// The executable must exclusively own the linked PA malloc shim and its
-/// thread cache indices for the whole process lifetime. Call from the main
-/// thread before starting workers, creating V8 platforms or using any other
-/// allocator configuration or cache maintenance API. Never call from an
-/// allocator hook, a library loaded by another host, or a post-fork child.
+/// With a process-wide shim or a Windows CLI, call on the main thread
+/// before starting workers. A mobile SDK must exclusively own its linked
+/// PA instance and keep it loaded for the lifetime of its threads. Never
+/// call from an allocator hook or a post-fork child. Do not run another
+/// configurator or purge schedule against the same PA instance.
 pub unsafe fn enable_thread_cache() -> Result<ThreadCache, EnableError> {
   #[cfg(not(moli_v8_pa_thread_cache_v1))]
   {
