@@ -104,9 +104,6 @@ if [[ $allocator == shim || $allocator == private ]]; then
         # The app explicitly installs the zone. Headless only calls the heap
         # through Rust, even if the SDK archive is force-loaded.
         export GN_ARGS="$GN_ARGS use_allocator_shim=true use_partition_alloc_as_malloc=true"
-    elif [[ $target == *-android ]]; then
-        # Wrapped frees can receive allocations made by a system library.
-        export GN_ARGS="$GN_ARGS partition_alloc_enable_system_free_fallback=true"
     fi
 fi
 

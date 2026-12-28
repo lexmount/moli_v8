@@ -364,7 +364,6 @@ mod tests {
       let target = line.split_whitespace().next().unwrap();
       let shim = target.contains("-apple-ios")
         || target.ends_with("-windows-msvc")
-        || target.ends_with("-android")
         || target.ends_with("-apple-darwin")
         || target.ends_with("-linux-gnu")
         || target.ends_with("-linux-gnueabihf");

@@ -82,7 +82,7 @@ extern "C" bool moli_v8_pa_enable_v1() {
 }
 
 #else
-#if PA_BUILDFLAG(IS_WIN) || PA_BUILDFLAG(IS_ANDROID)
+#if PA_BUILDFLAG(IS_WIN)
 #include "partition_alloc/partition_address_space.h"
 #endif
 #include "partition_alloc/shim/allocator_shim.h"
@@ -110,7 +110,7 @@ extern "C" void moli_v8_pa_free_v1(void* ptr, std::size_t alignment) {
 #endif
 
 namespace {
-#if PA_BUILDFLAG(IS_WIN) || PA_BUILDFLAG(IS_ANDROID)
+#if PA_BUILDFLAG(IS_WIN)
 // Verify actual final-link resolution, including operator new from the
 // C++ runtime. Volatile function pointers prevent allocation elision.
 bool CheckNativeHeap() {
@@ -168,15 +168,15 @@ bool ConfigureMalloc() {
   }
   ConfigureRendererCache();
   if (!Malloc::Allocator(0)->thread_cache_for_testing()) return false;
-#if PA_BUILDFLAG(IS_WIN) || PA_BUILDFLAG(IS_ANDROID)
+#if PA_BUILDFLAG(IS_WIN)
   return CheckNativeHeap();
 #else
   return true;
 #endif
 }
 
-#if PA_BUILDFLAG(IS_ANDROID) || PA_BUILDFLAG(IS_IOS)
-// A mobile SDK's first call can happen concurrently on arbitrary host
+#if PA_BUILDFLAG(IS_IOS)
+// An iOS SDK's first call can happen concurrently on arbitrary host
 // threads. This initializes PA only. Installing the iOS zone is app-owned.
 bool mobile_cache_ready = false;
 __attribute__((constructor)) void InitializeMobileHeap() {
@@ -186,7 +186,7 @@ __attribute__((constructor)) void InitializeMobileHeap() {
 }  // namespace
 
 extern "C" bool moli_v8_pa_enable_v1() {
-#if PA_BUILDFLAG(IS_ANDROID) || PA_BUILDFLAG(IS_IOS)
+#if PA_BUILDFLAG(IS_IOS)
   return mobile_cache_ready;
 #else
   return ConfigureMalloc();

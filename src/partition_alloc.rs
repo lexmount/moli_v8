@@ -1,7 +1,7 @@
 //! PartitionAlloc for standalone CLI processes and embedded SDKs.
 //!
-//! Desktop apps own their PA malloc shim. Android wraps calls in the SDK
-//! shared object. iOS and OHOS expose a private Rust heap for static SDKs.
+//! Desktop apps own their malloc shim. Mobile SDKs route Rust allocations
+//! directly to PA. Only the standalone iOS app installs the default zone.
 //! See `tools/moli/partition-alloc.md` for startup and maintenance.
 
 use std::time::Duration;
@@ -12,7 +12,7 @@ use std::time::Duration;
 #[cfg(not(moli_v8_pa_rust_allocator))]
 pub use std::alloc::System as Allocator;
 
-/// Route Rust to the Windows UCRT shim or a static SDK's private heap.
+/// Route Rust to the Windows UCRT shim or an SDK heap.
 /// Only pass pointers allocated through this allocator back to it.
 #[cfg(moli_v8_pa_rust_allocator)]
 pub struct Allocator;
