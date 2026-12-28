@@ -5,7 +5,7 @@ if [[ $target == x86_64-linux-android ]]; then cpu=x64; fi
 export ANDROID_NDK_HOME="$work/android-ndk-r28c"
 export ANDROID_NDK="$ANDROID_NDK_HOME" ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
 if [[ ! -d "$ANDROID_NDK_HOME" ]]; then
-    curl -fsSL --retry 3 https://dl.google.com/android/repository/android-ndk-r28c-linux.zip -o "$work/ndk.zip"
+    curl -fsSL --retry 5 --retry-all-errors https://dl.google.com/android/repository/android-ndk-r28c-linux.zip -o "$work/ndk.zip"
     echo "dfb20d396df28ca02a8c708314b814a4d961dc9074f9a161932746f815aa552f  $work/ndk.zip" | sha256sum -c -
     unzip -q "$work/ndk.zip" -d "$work"
     rm "$work/ndk.zip"
