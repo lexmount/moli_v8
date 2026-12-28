@@ -1,14 +1,17 @@
 # PartitionAlloc thread cache for a standalone Moli process
 
 The thread cache bridge supports the pointer-compressed, shared-cage V8 build for
-x86-64 GNU/Linux. The executable must own the process-wide PA malloc shim.
+x86_64 and arm64 on GNU/Linux and macOS. The executable must own the
+process-wide PA malloc shim.
 Adding the Cargo feature alone leaves the allocator unchanged. Published
 r7 archives lack the bridge and report `EnableError::Unavailable`.
 
 ## Verify the released library
 
-From the root of the repository, run the example with the same linker
-configuration as Moli. The build fetches the archive and matching Rust
+On x86_64 GNU/Linux, run the example from the repository root. For other
+hosts use the matching target and linker settings from the
+[native tests](../../.github/workflows/moli-bindings.yml). The build fetches
+the archive and matching Rust
 declarations, verifies both against the manifest, then checks the ABI marker.
 
 ```sh
@@ -38,8 +41,15 @@ Existing allocations remain releasable. Duplicate calls report
 `EnableError::AlreadyConfigured`. Do not use this in a plugin or an embedder
 that already configures PA. Dropping the controller leaves the cache enabled.
 
-Keep the returned controller for the process lifetime. Delay the first
-purge until startup has completed. After each `run_periodic_purge()`,
+Moli renders in the CLI process. The bridge enables each malloc partition
+and uses [Chromium's foreground renderer
+limit](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/base/allocator/partition_alloc_support.cc)
+for the whole process. The pinned PA version sets that limit to 32 KiB.
+On macOS the owning executable must have installed its PA malloc zone.
+Other targets keep their existing allocators.
+
+Keep the returned controller for the process lifetime. Wait at least one
+minute before the first purge. After each `run_periodic_purge()`,
 schedule the next call using `next_purge_delay()`. Use `request_purge()`
 under memory pressure. Other threads drain their caches on later activity.
 

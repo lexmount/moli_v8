@@ -9,7 +9,8 @@ The `Moli-Commit` trailers identify the original changes in `lexmount/moli`.
 
 [The release workflow](.github/workflows/moli-release.yml) uses
 [`targets.txt`](tools/moli/targets.txt) as the list of supported Rust triples,
-GitHub runners and pointer compression variants. It builds the static library
+GitHub runners, pointer compression variants and PA thread cache support.
+It builds the static library
 with GN and publishes it as `.a.zst` or `.lib.zst` alongside the generated
 Rust bindings. Packaging requires the `zstd` command.
 OHOS uses an ARM64 musl build with DrumBrake and an OHOS asset name. The iOS
@@ -45,10 +46,11 @@ The manifest check rejects missing or extra archives.
 
 Cargo consumers using `-C linker-plugin-lto` get the mixed archive. Use a
 Rust compiler and final linker with LLVM 23 support. Consumers without
-that flag continue to use the existing engine release. The r7 engine
-archive predates the [Linux x86_64 PartitionAlloc thread cache
-API](tools/moli/partition-alloc.md). Only the standalone process owner
-may enable the cache, before starting workers.
+that flag continue to use the existing engine release. Targets marked
+`pa` provide the
+[PartitionAlloc thread cache API](tools/moli/partition-alloc.md) in the
+mixed archive. The r7 engine predates the bridge. Only the standalone
+process owner may enable the cache, before starting workers.
 
 To publish a revision, update [`release-tag`](tools/moli/release-tag) with a
 fresh `moli-<version>-r<number>` tag and commit it on this branch. Start the
@@ -206,8 +208,9 @@ tools/moli/build.sh "$target" --bindings-thinlto
 
 This loads the engine named by `tools/moli/engine-tag`. The platform setup
 needs the pinned submodules, headers and target SDK. GN rebuilds the 13 C++
-bridges and their generated header dependencies. Linux x86_64 adds the
-thread cache bridge. The build checks pointer compression, LLVM triples,
+bridges and their generated header dependencies. 64-bit GNU/Linux and
+macOS builds add
+the thread cache bridge. The build checks pointer compression, LLVM triples,
 ThinLTO summaries, C exports and archive membership.
 
 The directory `target/thinlto/$target/dist` contains the LLVM 23 archive,
