@@ -11,6 +11,8 @@ on:
       - build.rs
       - src/**
       - tools/moli/**
+      - patches/ohos-pa-musl.patch
+      - tools/prepare_moli_v8.sh
       - tests/test_callback_return_slots.rs
       - examples/pa_thread_cache.rs
   workflow_dispatch:
@@ -166,7 +168,6 @@ jobs:
             Windows)
               # Exercise host proc macros too, as in an ordinary Cargo build.
               export RUSTFLAGS="$RUSTFLAGS -C linker=rust-lld -C prefer-dynamic=no"
-              expected=unavailable
               ;;
             macOS)
               export MACOSX_DEPLOYMENT_TARGET=13.0
