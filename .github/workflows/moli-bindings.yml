@@ -161,7 +161,7 @@ jobs:
               export MACOSX_DEPLOYMENT_TARGET=13.0
               export CCC_OVERRIDE_OPTIONS='#s/^-Wl,-plugin-opt=O([0-3]),-plugin-opt=mcpu=(apple-[^,]+|penryn)$/-Wl,--lto-O\1,-mcpu,\2/'
               lld="$(dirname "$(rustc --print target-libdir)")/bin/gcc-ld/ld64.lld"
-              export RUSTFLAGS="$RUSTFLAGS -C link-arg=-fuse-ld=$lld -C link-arg=-Wl,-framework,Foundation"
+              export RUSTFLAGS="$RUSTFLAGS -C link-arg=-fuse-ld=$lld"
               ;;
           esac
           if [[ "$RUNNER_OS" == macOS ]]; then

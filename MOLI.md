@@ -233,8 +233,9 @@ cargo test --locked --release --target "$target" \
 ```
 
 For an MSVC host, select `rust-lld` as the linker. On macOS, target macOS
-13 or later, link Foundation for V8's time implementation and select
-`ld64.lld` from the matching LLVM installation. If the final Rust executable
+13 or later and select
+`ld64.lld` from the matching LLVM installation. The crate links Foundation
+for V8 and Security for PA. If the final Rust executable
 also uses `-C linker-plugin-lto`, the macOS step in the binding workflow
 shows how to translate rustc's GNU plugin options for the Mach-O linker.
 

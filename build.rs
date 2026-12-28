@@ -2020,6 +2020,12 @@ fn print_link_flags() {
   let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap();
   let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap();
 
+  if target_os == "macos" {
+    // V8 uses NSDate. PA checks MAP_JIT entitlements with SecTask.
+    println!("cargo:rustc-link-lib=framework=Foundation");
+    println!("cargo:rustc-link-lib=framework=Security");
+  }
+
   if target_os == "windows" {
     println!("cargo:rustc-link-lib=dylib=winmm");
     println!("cargo:rustc-link-lib=dylib=dbghelp");
