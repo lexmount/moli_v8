@@ -44,7 +44,7 @@ static_library("rusty_v8") {
     assert(!is_component_build)
     # Independent of v8_enable_partition_alloc. In particular, 32-bit V8
     # has no shared pointer cage, but PA supports a 32-bit allocator.
-    if (is_win || is_ios || is_android || use_musl) {
+    if (use_musl) {
       defines = [ "MOLI_PA_PRIVATE_ROOT" ]
     }
     sources += [ "src/partition_alloc_thread_cache.cc" ]

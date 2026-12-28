@@ -76,7 +76,7 @@ case "$target" in
     *)
         tools/prepare_moli_v8.sh desktop
         if [[ $target == *-windows-msvc ]]; then
-            # Keep the host CRT allocator. The standalone shim overrides UCRT symbols.
+            # Link PA independently of the native engine, just as on ARMv7.
             export GN_ARGS="v8_enable_partition_alloc=false"
             # The tools/win mirror can advertise commits before their objects exist.
             mkdir -p tools/win
@@ -98,8 +98,15 @@ if [[ $allocator == shim || $allocator == private ]]; then
     fi
     export GN_ARGS="${GN_ARGS:-} moli_build_pa_thread_cache=true use_partition_alloc=true"
     if [[ $allocator == private ]]; then
-        # Do not interpose on a host application's malloc or the Windows CRT.
+        # Static SDKs must not replace malloc in a host app.
         export GN_ARGS="$GN_ARGS use_allocator_shim=false use_partition_alloc_as_malloc=false"
+    elif [[ $target == *-apple-ios* ]]; then
+        # The app explicitly installs the zone. Headless only calls the heap
+        # through Rust, even if the SDK archive is force-loaded.
+        export GN_ARGS="$GN_ARGS use_allocator_shim=true use_partition_alloc_as_malloc=true"
+    elif [[ $target == *-android ]]; then
+        # Wrapped frees can receive allocations made by a system library.
+        export GN_ARGS="$GN_ARGS partition_alloc_enable_system_free_fallback=true"
     fi
 fi
 
@@ -203,7 +210,7 @@ if [[ $allocator == shim || $allocator == private ]]; then
         nm -g --defined-only "$work/pa-bridge.o" > "$work/pa-exports"
     fi
     ops=(enable next_purge_us periodic_purge purge_all)
-    if [[ $allocator == private ]]; then ops+=(alloc free); fi
+    if [[ $allocator == private || $target == *-windows-msvc || $target == *-apple-ios* ]]; then ops+=(alloc free); fi
     for op in "${ops[@]}"; do
         grep -Eq "[[:space:]]T[[:space:]]_?moli_v8_pa_${op}_v1$" "$work/pa-exports"
     done
