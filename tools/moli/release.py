@@ -27,6 +27,7 @@ def assets(config):
     suffix = "_ptrcomp" if config["variant"] == "ptrcomp" else ""
     stem = f"{suffix}_release_{target}"
     yield f"src_binding{stem}.rs"
+    stem = f"{suffix}_release_llvm23_{target}"
     if target.endswith("-windows-msvc"):
         yield f"rusty_v8{stem}.lib.zst"
     else:
@@ -35,11 +36,13 @@ def assets(config):
 
 def verify(folder):
     expected = {name for config in matrix() for name in assets(config)}
-    actual = {f.name for f in folder.iterdir() if f.is_file() and f.stat().st_size}
+    actual = {f.name for f in folder.iterdir() if f.is_file()}
     if expected != actual:
         raise SystemExit(f"Missing {expected - actual}, unexpected {actual - expected}")
     with (folder / "SHA256SUMS").open("w") as sums:
         for name in sorted(expected):
+            if not (folder / name).stat().st_size:
+                raise SystemExit(f"Empty asset {name}")
             with (folder / name).open("rb") as file:
                 checksum = hashlib.file_digest(file, "sha256").hexdigest()
             print(f"{checksum}  {name}", file=sums)

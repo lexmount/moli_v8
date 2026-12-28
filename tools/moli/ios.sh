@@ -74,4 +74,6 @@ print("https://storage.googleapis.com/" + dep["bucket"] + "/" + obj["object_name
 done
 
 export PRINT_GN_ARGS=1
-export GN_ARGS='target_os="ios" target_environment="'"$platform"'" ios_deployment_target="14.0" ios_enable_code_signing=false symbol_level=0 use_lld=false cppgc_enable_caged_heap=false v8_jitless=true v8_enable_pointer_compression_shared_cage=true v8_enable_31bit_smis_on_64bit_arch=true v8_use_external_startup_data=false v8_enable_webassembly=true v8_enable_drumbrake=true v8_enable_drumbrake_tracing=true v8_drumbrake_bounds_checks=true v8_enable_sparkplug=false v8_enable_maglev=false v8_enable_turbofan=false'
+# The target toolchain needs llvm-ar for LLVM bitcode. The macOS host
+# tools continue to link with Xcode via xcode27-host-linker.patch.
+export GN_ARGS='target_os="ios" target_environment="'"$platform"'" ios_deployment_target="14.0" ios_enable_code_signing=false symbol_level=0 use_lld=true cppgc_enable_caged_heap=false v8_jitless=true v8_enable_pointer_compression_shared_cage=true v8_enable_31bit_smis_on_64bit_arch=true v8_use_external_startup_data=false v8_enable_webassembly=true v8_enable_drumbrake=true v8_enable_drumbrake_tracing=true v8_drumbrake_bounds_checks=true v8_enable_sparkplug=false v8_enable_maglev=false v8_enable_turbofan=false'

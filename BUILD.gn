@@ -5,6 +5,8 @@ import("//build/toolchain/toolchain.gni")
 declare_args() {
   # Build the optional ABI only. The process owner must activate it at runtime.
   moli_build_pa_thread_cache = false
+  # Keep V8 native and emit ThinLTO bitcode for the Rust-facing sources.
+  moli_bindings_thinlto = false
 }
 
 static_library("rusty_v8") {
@@ -60,6 +62,20 @@ config("rusty_v8_config") {
     "//v8:toolchain",
     "//v8:features",
   ]
+  if (moli_bindings_thinlto) {
+    assert(is_clang)
+    cflags_cc = [ "-flto=thin" ]
+    if (use_musl && current_toolchain == default_toolchain) {
+      # The OHOS release uses a musl sysroot. Chromium still puts the GNU
+      # triple in cflags. Match the Rust app's LLVM triple in the bridge.
+      assert(current_cpu == "arm64")
+      cflags_cc += [ "--target=aarch64-unknown-linux-ohos" ]
+    }
+    if (current_cpu == "x64" && !is_apple) {
+      # Rust's x86-64 baseline lacks Chromium's SSE3 requirement.
+      cflags_cc += [ "-mno-sse3" ]
+    }
+  }
   cflags = []
   if (is_win) {
     # The `/Zl` ("omit default library name") flag makes the compiler produce

@@ -36,17 +36,18 @@ PY
 
 cd "$gn/obj"
 # Inspect every object because the simulator can also report arm64.
-[[ $(xcrun lipo -archs librusty_v8.a) == arm64 ]]
-xcrun otool -l librusty_v8.a > "$work/v8-load-commands.log"
+# LLVM skips the bitcode members here. thinlto.py checks their triples.
+llvm-objdump --macho --private-headers librusty_v8.a > "$work/v8-load-commands.log"
 awk -v target="$platform" '
+    $1 ~ /^MH_MAGIC/ && $2 != "ARM64" { invalid++ }
     $2 ~ /^LC_VERSION_MIN_/ && (target != "device" || $2 != "LC_VERSION_MIN_IPHONEOS") { invalid++ }
     $1 == "platform" {
         seen++
-        if (target == "device" && $2 != "IOS" && $2 != "2") invalid++
-        if (target == "simulator" && $2 != "IOSSIMULATOR" && $2 != "7") invalid++
+        if (target == "device" && toupper($2) != "IOS" && $2 != "2") invalid++
+        if (target == "simulator" && toupper($2) != "IOSSIMULATOR" && $2 != "7") invalid++
     }
     END { exit (!seen || invalid) }
 ' "$work/v8-load-commands.log"
-xcrun llvm-nm --defined-only --demangle librusty_v8.a > "$work/v8-symbols.log"
+llvm-nm --defined-only --demangle librusty_v8.a > "$work/v8-symbols.log"
 grep 'WasmInterpreterRuntime::ContinueExecution(' "$work/v8-symbols.log"
 grep 'Snapshot::DefaultSnapshotBlob()' "$work/v8-symbols.log"
