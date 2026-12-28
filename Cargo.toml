@@ -155,6 +155,10 @@ name = "hello_world"
 name = "shell"
 
 [[example]]
+name = "pa_thread_cache"
+required-features = ["moli_pa_thread_cache"]
+
+[[example]]
 name = "process"
 
 [[test]]
