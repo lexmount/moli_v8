@@ -8,7 +8,10 @@ if [[ $# -gt 2 || (-n $mode && $mode != --bindings-thinlto) ]]; then
     echo "usage: $0 TARGET [--bindings-thinlto]" >&2
     exit 2
 fi
-variant=$(awk -v target="$target" '$1 == target {print $3}' tools/moli/targets.txt)
+read -r variant allocator < <(awk -v target="$target" '$1 == target {print $3, $4}' tools/moli/targets.txt) || {
+    echo "Unsupported release target $target" >&2
+    exit 1
+}
 case "$variant" in
     ptrcomp) suffix=_ptrcomp; compressed=true ;;
     default) suffix=""; compressed=false ;;
@@ -84,7 +87,7 @@ case "$target" in
         ;;
 esac
 
-if [[ $target == x86_64-unknown-linux-gnu ]]; then
+if [[ $allocator == pa ]]; then
     # The startup option defaults in the bridge track MainPartitionConstructor.
     # Review those defaults when rolling the PartitionAlloc gitlink.
     pa_pin=566ebad54d97777c36615883259a9f9d2c106d37
@@ -182,12 +185,16 @@ PYTHON
 base="${suffix}_release_$target"
 zstd -q --single-thread -19 -f "$gn/obj/$name.$ext" -o "dist/$name$base.$ext.zst"
 cp "$gn/src_binding.rs" "dist/src_binding$base.rs"
-if [[ $target == x86_64-unknown-linux-gnu ]]; then
+if [[ $allocator == pa ]]; then
     # Verify each exported C entry point before advertising the ABI.
     ar p "$gn/obj/$name.$ext" partition_alloc_thread_cache.o > "$work/pa-bridge.o"
-    nm -g --defined-only "$work/pa-bridge.o" > "$work/pa-exports"
+    if [[ $target == *-apple-darwin ]]; then
+        nm -gU "$work/pa-bridge.o" > "$work/pa-exports"
+    else
+        nm -g --defined-only "$work/pa-bridge.o" > "$work/pa-exports"
+    fi
     for op in enable next_purge_us periodic_purge purge_all; do
-        grep -Eq "[[:space:]]T[[:space:]]moli_v8_pa_${op}_v1$" "$work/pa-exports"
+        grep -Eq "[[:space:]]T[[:space:]]_?moli_v8_pa_${op}_v1$" "$work/pa-exports"
     done
     printf '\n// moli-v8: pa-thread-cache-v1\n' >> "dist/src_binding$base.rs"
 fi

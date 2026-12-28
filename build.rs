@@ -54,7 +54,8 @@ mod moli_prebuilt;
 // A fallback archive or an explicit external library never implies support.
 fn pa_bridge_requested() -> bool {
   env::var_os("CARGO_FEATURE_MOLI_PA_THREAD_CACHE").is_some()
-    && env::var("TARGET").as_deref() == Ok("x86_64-unknown-linux-gnu")
+    && env::var("TARGET")
+      .is_ok_and(|target| moli_prebuilt::supports_pa_thread_cache(&target))
     && env::var_os("CARGO_FEATURE_V8_ENABLE_POINTER_COMPRESSION").is_some()
     && env::var_os("CARGO_FEATURE_V8_ENABLE_SANDBOX").is_none()
     && !multi_cage_requested()

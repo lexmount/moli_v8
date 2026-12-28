@@ -1,6 +1,7 @@
 //! Optional process-wide control of the standalone PartitionAlloc malloc shim.
 //! Enabling the `moli_pa_thread_cache` feature leaves allocator settings intact.
-//! A process owner may opt in once using [`enable_thread_cache`]. See
+//! A process owner may opt in once using [`enable_thread_cache`]. This uses
+//! Chromium's foreground renderer size limit for the entire process. See
 //! `tools/moli/partition-alloc.md` for the matching archive and startup example.
 
 use std::time::Duration;

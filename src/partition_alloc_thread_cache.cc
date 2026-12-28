@@ -1,27 +1,37 @@
 // Built only by GN against the same PartitionAlloc revision, generated
 // buildflags, libc++ and compiler as the linked malloc shim.
+#if defined(__linux__)
 #include <features.h>
+#endif
 #include <cstddef>
 #include <cstdint>
 
 #include "partition_alloc/partition_alloc_check.h"
 #include "partition_alloc/partition_alloc_config.h"
+#include "partition_alloc/partition_alloc_constants.h"
 #include "partition_alloc/partition_root.h"
+#include "partition_alloc/shim/allocator_shim.h"
 #include "partition_alloc/shim/allocator_shim_default_dispatch_to_partition_alloc.h"
 #include "partition_alloc/thread_cache.h"
 
 #if !defined(MOLI_V8_IN_TREE) || !defined(V8_ENABLE_PARTITION_ALLOC) || \
-    !defined(__GLIBC__) || !defined(__linux__) || !defined(__x86_64__) || \
+    !(PA_BUILDFLAG(IS_MAC) || (PA_BUILDFLAG(IS_LINUX) && defined(__GLIBC__))) || \
+    !(defined(__x86_64__) || defined(__aarch64__)) || \
     !PA_BUILDFLAG(USE_ALLOCATOR_SHIM) || \
     !PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC) || \
     !PA_CONFIG(THREAD_CACHE_SUPPORTED)
-#error "The Moli thread-cache bridge requires the standalone x64 Linux glibc PA malloc build"
+#error "The Moli thread-cache bridge requires a standalone 64-bit macOS or glibc PA malloc build"
 #endif
 
 // The process owner calls this once, on the startup thread. No other
 // allocator configurator may run before, during or after this call.
 extern "C" bool moli_v8_pa_enable_v1() {
   using Malloc = allocator_shim::internal::PartitionAllocMalloc;
+#if PA_BUILDFLAG(IS_MAC)
+  // The Apple shim installs its malloc zone in a startup constructor.
+  // Never take ownership when another image already registered the zone.
+  if (!allocator_shim::IsDefaultAllocatorPartitionRootInitialized()) return false;
+#endif
   if (Malloc::AllocatorConfigurationFinalized()) return false;
 
   // Match MainPartitionConstructor::New in the pinned PA checkout. Never
@@ -53,6 +63,10 @@ extern "C" bool moli_v8_pa_enable_v1() {
   for (std::size_t i = 0; i < allocator_shim::kNumPartitions; ++i) {
     Malloc::Allocator(i)->EnableThreadCacheIfSupported();
   }
+  // Moli runs the renderer in the CLI process. Match Chromium's foreground
+  // renderer limit, including V8 zone allocations up to 32 KiB.
+  partition_alloc::ThreadCache::SetLargestCachedSize(
+      partition_alloc::kThreadCacheLargeSizeThreshold);
   return true;
 }
 

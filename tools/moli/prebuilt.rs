@@ -5,6 +5,13 @@ const TARGETS: &str = include_str!("targets.txt");
 const ENGINE: &str = include_str!("engine-tag");
 const TAG: &str = include_str!("release-tag");
 
+pub(super) fn supports_pa_thread_cache(target: &str) -> bool {
+  TARGETS.lines().any(|line| {
+    let mut fields = line.split_whitespace();
+    fields.next() == Some(target) && fields.nth(2) == Some("pa")
+  })
+}
+
 fn supported(target: &str, suffix: &str) -> bool {
   let variant = match suffix {
     "" => "default",
@@ -296,6 +303,25 @@ mod tests {
     assert!(plugin_lto("-Clinker-plugin-lto"));
     assert!(plugin_lto("-C\x1flinker-plugin-lto=yes"));
     assert!(!plugin_lto("-Clinker-plugin-lto\x1f-Clinker-plugin-lto=no"));
+  }
+
+  #[test]
+  fn only_desktop_malloc_shims_offer_the_thread_cache() {
+    let mut enabled: Vec<_> = TARGETS
+      .lines()
+      .filter_map(|line| line.split_whitespace().next())
+      .filter(|target| supports_pa_thread_cache(target))
+      .collect();
+    enabled.sort_unstable();
+    assert_eq!(
+      enabled,
+      [
+        "aarch64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        LINUX,
+      ]
+    );
   }
 
   #[test]

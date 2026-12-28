@@ -88,7 +88,7 @@ def rebuild(target, gn, out):
                if name.endswith((".o", ".obj"))]
     # r7 predates the PA bridge. All other objects must replace an existing
     # archive member exactly once. A later engine can already include PA.
-    pa = "partition_alloc_thread_cache.o" if target == "x86_64-unknown-linux-gnu" else None
+    pa = "partition_alloc_thread_cache.o" if config["pa"] else None
     members = objects if win else [Path(obj).name for obj in objects]
     if pa and pa not in members:
         raise ValueError("Missing PartitionAlloc thread cache bridge")
@@ -109,7 +109,8 @@ def rebuild(target, gn, out):
             if not re.search(r"^\^\d+ = module:", ir, re.M):
                 raise ValueError(f"Missing ThinLTO summary in {obj}")
             if name == pa:
-                before = {f"moli_v8_pa_{op}_v1" for op in
+                prefix = "_" if "-apple-" in target else ""
+                before = {f"{prefix}moli_v8_pa_{op}_v1" for op in
                           ("enable", "next_purge_us", "periodic_purge", "purge_all")}
                 if name not in names:
                     names.append(name)
@@ -146,7 +147,7 @@ def package(target, messages):
     dest = Path("target/thinlto") / target / "dist"
     dest.mkdir(exist_ok=True)
     shutil.copyfile(out / "src_binding.rs", dest / binding)
-    if target == "x86_64-unknown-linux-gnu":
+    if config["pa"]:
         marker = b"// moli-v8: pa-thread-cache-v1"
         if not (dest / binding).read_bytes().rstrip().endswith(marker):
             with (dest / binding).open("ab") as f:
