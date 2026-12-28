@@ -304,13 +304,19 @@ pub(super) fn install_for(target: &str, bindings_only: bool) -> bool {
   if !bindings_only
     && pa_bridge_requested()
     && !env_bool("RUSTY_V8_SKIP_DOWNLOAD")
-    && has_pa_thread_cache_v1(
+  {
+    let available = has_pa_thread_cache_v1(
       target,
       &fs::read_to_string(&binding_path)
         .expect("read verified Moli V8 bindings"),
-    )
-  {
-    emit_allocator(target);
+    );
+    assert!(
+      available || !env_bool("MOLI_V8_REQUIRE_THINLTO"),
+      "Missing or incompatible PartitionAlloc bridge for {target}"
+    );
+    if available {
+      emit_allocator(target);
+    }
   }
   true
 }
