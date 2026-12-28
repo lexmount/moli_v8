@@ -67,7 +67,7 @@ fn main() {
   println!("cargo:rerun-if-changed=build.rs");
   println!("cargo:rerun-if-changed=BUILD.gn");
   println!("cargo:rustc-check-cfg=cfg(moli_v8_pa_thread_cache_v1)");
-  println!("cargo:rustc-check-cfg=cfg(moli_v8_pa_private)");
+  println!("cargo:rustc-check-cfg=cfg(moli_v8_pa_rust_allocator)");
   // The upstream binding and every Moli-owned bridge live under `src`. Watch
   // the directory so adding or removing an `_ext.cc` file cannot drift from
   // the compiler inputs discovered below.
@@ -2020,7 +2020,7 @@ fn print_link_flags() {
   let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap();
   let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap();
 
-  if target_os == "macos" {
+  if matches!(target_os.as_str(), "macos" | "ios") {
     // V8 uses NSDate. PA checks MAP_JIT entitlements with SecTask.
     println!("cargo:rustc-link-lib=framework=Foundation");
     println!("cargo:rustc-link-lib=framework=Security");

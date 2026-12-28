@@ -14,8 +14,11 @@ pub(super) fn allocator(target: &str) -> Option<&'static str> {
 
 pub(super) fn emit_allocator(target: &str) {
   println!("cargo:rustc-cfg=moli_v8_pa_thread_cache_v1");
-  if allocator(target) == Some("private") {
-    println!("cargo:rustc-cfg=moli_v8_pa_private");
+  if target.ends_with("-windows-msvc")
+    || target.contains("-apple-ios")
+    || allocator(target) == Some("private")
+  {
+    println!("cargo:rustc-cfg=moli_v8_pa_rust_allocator");
   }
 }
 
@@ -359,7 +362,10 @@ mod tests {
     assert_eq!(TARGETS.lines().count(), 12);
     for line in TARGETS.lines() {
       let target = line.split_whitespace().next().unwrap();
-      let shim = target.ends_with("-apple-darwin")
+      let shim = target.contains("-apple-ios")
+        || target.ends_with("-windows-msvc")
+        || target.ends_with("-android")
+        || target.ends_with("-apple-darwin")
         || target.ends_with("-linux-gnu")
         || target.ends_with("-linux-gnueabihf");
       assert_eq!(
@@ -465,10 +471,10 @@ mod tests {
   fn pa_requires_the_exact_versioned_marker_at_the_end_of_the_bindings() {
     let marked = "bindings\n// moli-v8: pa-thread-cache-v1 shim\n";
     assert!(has_pa_thread_cache_v1(LINUX, marked));
-    let ios = "aarch64-apple-ios";
-    assert!(!has_pa_thread_cache_v1(ios, marked));
+    let ohos = "aarch64-unknown-linux-ohos";
+    assert!(!has_pa_thread_cache_v1(ohos, marked));
     assert!(has_pa_thread_cache_v1(
-      ios,
+      ohos,
       &marked.replace("shim", "private")
     ));
     assert!(!has_pa_thread_cache_v1(LINUX, "bindings\n"));

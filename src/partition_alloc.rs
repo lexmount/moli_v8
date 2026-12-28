@@ -1,7 +1,7 @@
 //! PartitionAlloc for standalone CLI processes and embedded SDKs.
 //!
-//! On glibc and macOS the process owns a malloc shim. Windows and mobile
-//! targets expose a dedicated Rust allocator that leaves host malloc alone.
+//! Desktop apps own their PA malloc shim. Android wraps calls in the SDK
+//! shared object. iOS and OHOS expose a private Rust heap for static SDKs.
 //! See `tools/moli/partition-alloc.md` for startup and maintenance.
 
 use std::time::Duration;
@@ -9,15 +9,15 @@ use std::time::Duration;
 /// Install as the global allocator in the final Rust binary or SDK. The
 /// shim handles system allocations on glibc and macOS. External archives
 /// without the PA bridge keep using the system allocator.
-#[cfg(not(moli_v8_pa_private))]
+#[cfg(not(moli_v8_pa_rust_allocator))]
 pub use std::alloc::System as Allocator;
 
-/// The Rust heap in this image uses a dedicated, process-lifetime PA root.
-/// No allocation from the host CRT can be passed to this allocator.
-#[cfg(moli_v8_pa_private)]
+/// Route Rust to the Windows UCRT shim or a static SDK's private heap.
+/// Only pass pointers allocated through this allocator back to it.
+#[cfg(moli_v8_pa_rust_allocator)]
 pub struct Allocator;
 
-#[cfg(moli_v8_pa_private)]
+#[cfg(moli_v8_pa_rust_allocator)]
 mod private {
   use super::Allocator;
   use std::alloc::{GlobalAlloc, Layout, System};
@@ -25,7 +25,7 @@ mod private {
 
   unsafe extern "C" {
     fn moli_v8_pa_alloc_v1(size: usize, alignment: usize) -> *mut c_void;
-    fn moli_v8_pa_free_v1(ptr: *mut c_void);
+    fn moli_v8_pa_free_v1(ptr: *mut c_void, alignment: usize);
   }
 
   // Bounded by kMaxSupportedAlignment in the matching C++ bridge.
@@ -50,7 +50,7 @@ mod private {
         unsafe { System.dealloc(ptr, layout) };
       } else {
         // SAFETY: alloc obtained this live pointer from the same root.
-        unsafe { moli_v8_pa_free_v1(ptr.cast()) };
+        unsafe { moli_v8_pa_free_v1(ptr.cast(), layout.align()) };
       }
     }
   }
@@ -76,8 +76,8 @@ pub struct ThreadCache {
   purge_all: unsafe extern "C" fn(),
 }
 
-/// Acquire maintenance ownership. On mobile the private allocator already
-/// uses its cache from construction, so this call just starts maintenance.
+/// Acquire maintenance ownership. On mobile the cache is initialized at
+/// shared object load or at private partition creation.
 ///
 /// # Safety
 ///
