@@ -22,10 +22,11 @@ compression cage. ARMv7 uses native 32-bit pointers. The release script checks
 the GN setting against the selected archive variant.
 
 Pointer compression and the allocator are configured separately. All 12
-targets package PA. GNU/Linux glibc and macOS use the malloc shim, including
-32-bit ARMv7 where V8 cannot use the shared cage. Windows and mobile SDKs
-provide a dedicated Rust heap to avoid interposing on the host CRT, malloc
-zone or loader. On OHOS the PA build excludes glibc IFUNC and MTE paths.
+targets package PA. GNU/Linux glibc, macOS and Windows use a malloc shim,
+including 32-bit ARMv7 where V8 cannot use the shared cage. Mobile SDKs use
+PA for Rust while leaving their host allocators unchanged. The iOS app can
+install a default malloc zone explicitly. On OHOS, PA builds without glibc
+IFUNC and MTE paths.
 The V8 sandbox stays disabled because Moli passes Rust-owned buffers to V8.
 
 The release workflow prepares Chromium's common, Android and iOS ICU
@@ -215,8 +216,9 @@ tools/moli/build.sh "$target" --bindings-thinlto
 
 This loads the engine named by `tools/moli/engine-tag`. The platform setup
 needs the pinned submodules, headers and target SDK. GN rebuilds the 13 V8
-bridges plus the PA thread cache bridge. It adds native PA objects only to
-the six r7 engines that lack PA. The build checks pointer compression, LLVM triples,
+bridges plus the PA thread cache bridge. It adds native PA objects to
+the six r7 engines that lack PA and replaces the unshimmed PA objects on
+both iOS targets. The build checks pointer compression, LLVM triples,
 ThinLTO summaries, C exports and archive membership.
 
 The directory `target/thinlto/$target/dist` contains the LLVM 23 archive,
@@ -233,8 +235,8 @@ cargo test --locked --release --target "$target" \
 ```
 
 On Linux arm64, select the LLD bundled with rustc as shown in the binding
-workflow. On MSVC, select `rust-lld` and disable `prefer-dynamic` when
-compiling proc macros with linker plugin LTO. On macOS, target macOS 13
+workflow. On MSVC, select `rust-lld`, use `-Ctarget-feature=+crt-static`
+and disable `prefer-dynamic` for proc macros with linker plugin LTO. On macOS, target macOS 13
 or later and select a matching `ld64.lld`. The crate links Foundation for
 V8 and Security for PA. For `-C linker-plugin-lto`, the macOS workflow
 shows how to translate rustc's GNU plugin options for the Mach-O linker.

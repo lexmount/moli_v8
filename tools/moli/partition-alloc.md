@@ -1,25 +1,36 @@
 # PartitionAlloc and thread caches
 
 All twelve mixed archives expose the `moli_pa_thread_cache` API. The
-[release matrix](targets.txt) defines two ownership models.
+[release matrix](targets.txt) specifies which archives include a malloc shim.
 
 | Targets | Allocator | Cache startup |
 | --- | --- | --- |
 | GNU/Linux glibc x64, ARM64, ARMv7 and macOS x64, ARM64 | Process-wide PA malloc shim | Main thread before workers |
-| Windows MSVC x64, ARM64 | Private PA root for Rust | Main thread before workers |
-| Android x64, ARM64, iOS ARM64 device and simulator, OHOS ARM64 | Private PA root for Rust | First allocation, before publishing the root |
+| Windows MSVC x64, ARM64 | UCRT shim and direct PA calls for Rust | Main thread before workers |
+| Android x64, ARM64 | Private PA root for Rust | First allocation, before publishing the root |
+| iOS ARM64 device and simulator | Direct PA calls for Rust, optional process-wide malloc zone for the app owner | Image initialization |
+| OHOS ARM64 | Private PA root for Rust | First allocation, before publishing the root |
 
-Use the matching allocator in a private-root binary or SDK.
+On Windows and mobile SDKs use the following allocator in the final Rust
+binary or SDK. Each returned pointer must be freed through the same heap.
 
 ```rust
 #[global_allocator]
 static HEAP: v8::partition_alloc::Allocator = v8::partition_alloc::Allocator;
 ```
 
-The private heap leaves host malloc, native V8 allocations and CRT ownership
-unchanged. Allocate and free through the same Rust image. Alignments greater
-than 512 KiB use the system allocator for both operations. The SDK must stay
-loaded for the lifetime of threads using its heap.
+* Windows uses the static release CRT (`-Ctarget-feature=+crt-static`).
+  The Rust allocator directly references the same shim that overrides UCRT.
+* Android uses a private PA heap without any changes to the SDK linker flags.
+* On iOS, only a process owner may call `moli_v8_pa_install_apple_zone_v1`
+  from a startup initializer. A library such as Moli Headless must leave
+  that entry point unused. Its host retains its default zone and C++ operators.
+* OHOS uses musl. The private Rust partition leaves native malloc unchanged.
+
+All SDKs must remain loaded for the lifetime of threads using their heap.
+The direct Rust allocator passes alignments above 512 KiB to System.
+Where System itself uses PA, the native alignment limit still applies.
+The pinned Linux ARM64 shim supports alignments up to 512 KiB.
 
 ## Verify the released library
 
@@ -50,12 +61,11 @@ cargo run --locked --release --example pa_thread_cache \
 
 ## Startup and maintenance
 
-With the malloc shim, call [enable_thread_cache](../../src/partition_alloc.rs)
+On desktop, call [enable_thread_cache](../../src/partition_alloc.rs)
 on the main thread before starting workers. This replaces startup roots once.
 Existing allocations remain releasable. The macOS executable must own its PA
-malloc zone. On Windows the same startup call activates the private root's
-cache. On mobile it only acquires maintenance ownership and configures the
-renderer threshold. A second call returns `EnableError::AlreadyConfigured`.
+malloc zone. On mobile the cache starts during initialization and the API
+acquires maintenance ownership. A second call returns `EnableError::AlreadyConfigured`.
 Never configure another allocator or schedule purges against the same root.
 
 The [Chromium foreground renderer policy](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/base/allocator/partition_alloc_support.cc)
