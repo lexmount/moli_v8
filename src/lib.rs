@@ -89,6 +89,8 @@ mod wasm;
 pub mod crdtp;
 pub mod inspector;
 pub mod json;
+#[cfg(feature = "moli_pa_thread_cache")]
+pub mod partition_alloc;
 pub mod script_compiler;
 pub mod simdutf;
 // This module is intentionally named "V8" rather than "v8" to match the

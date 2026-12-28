@@ -42,6 +42,10 @@ fn release_archive<'a>(manifest: &'a str, library: &str) -> (String, &'a str) {
   panic!("Missing archive for {library} in SHA256SUMS");
 }
 
+fn has_pa_thread_cache_v1(bindings: &str) -> bool {
+  bindings.lines().next_back() == Some("// moli-v8: pa-thread-cache-v1")
+}
+
 pub(super) fn requires_moli_archive() -> bool {
   matches!(
     env::var("CARGO_CFG_TARGET_OS").as_deref(),
@@ -191,6 +195,17 @@ pub(super) fn install() -> bool {
     Some(&format!("{tag}/{binding}")),
     Some(binding_digest),
   );
+  // The release script writes this marker only after checking the
+  // archive's public C symbols. Both files are covered by SHA256SUMS.
+  if pa_bridge_requested()
+    && !env_bool("RUSTY_V8_SKIP_DOWNLOAD")
+    && has_pa_thread_cache_v1(
+      &fs::read_to_string(&binding_path)
+        .expect("read verified Moli V8 bindings"),
+    )
+  {
+    println!("cargo:rustc-cfg=moli_v8_pa_thread_cache_v1");
+  }
   println!(
     "cargo:rustc-env=RUSTY_V8_SRC_BINDING_PATH={}",
     binding_path.display()
@@ -302,5 +317,14 @@ mod tests {
   #[should_panic(expected = "Invalid SHA256SUMS")]
   fn reject_duplicate_digest() {
     checksum(&format!("{}  file\n", "a".repeat(64)).repeat(2), "file");
+  }
+
+  #[test]
+  fn pa_requires_the_exact_versioned_marker_at_the_end_of_the_bindings() {
+    let marked = "bindings\n// moli-v8: pa-thread-cache-v1\n";
+    assert!(has_pa_thread_cache_v1(marked));
+    assert!(!has_pa_thread_cache_v1("bindings\n"));
+    assert!(!has_pa_thread_cache_v1(&marked.replace("v1", "v10")));
+    assert!(!has_pa_thread_cache_v1(&format!("{marked}more bindings")));
   }
 }

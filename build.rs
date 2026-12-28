@@ -50,8 +50,23 @@ fn clang_resource_dir(clang_bin: &Path) -> Result<String, String> {
 #[path = "tools/moli/prebuilt.rs"]
 mod moli_prebuilt;
 
+// Only the tested standalone variant has the optional process-owner ABI.
+// A fallback archive or an explicit external library never implies support.
+fn pa_bridge_requested() -> bool {
+  env::var_os("CARGO_FEATURE_MOLI_PA_THREAD_CACHE").is_some()
+    && env::var("TARGET").as_deref() == Ok("x86_64-unknown-linux-gnu")
+    && env::var_os("CARGO_FEATURE_V8_ENABLE_POINTER_COMPRESSION").is_some()
+    && env::var_os("CARGO_FEATURE_V8_ENABLE_SANDBOX").is_none()
+    && !multi_cage_requested()
+    && env::var_os("CARGO_CFG_SANITIZE").is_none_or(|s| s.is_empty())
+    && !env::var("CARGO_ENCODED_RUSTFLAGS")
+      .is_ok_and(|flags| flags.contains("sanitizer="))
+}
+
 fn main() {
   println!("cargo:rerun-if-changed=build.rs");
+  println!("cargo:rerun-if-changed=BUILD.gn");
+  println!("cargo:rustc-check-cfg=cfg(moli_v8_pa_thread_cache_v1)");
   // The upstream binding and every Moli-owned bridge live under `src`. Watch
   // the directory so adding or removing an `_ext.cc` file cannot drift from
   // the compiler inputs discovered below.
@@ -161,6 +176,17 @@ fn main() {
 
     build_v8(is_asan);
     build_binding();
+    if pa_bridge_requested() && !is_asan {
+      let args = fs::read_to_string(build_dir().join("gn_out/args.gn"))
+        .expect("read GN configuration for the PA bridge");
+      if args.lines().any(|line| {
+        line.split_once('=').is_some_and(|(key, value)| {
+          key.trim() == "moli_build_pa_thread_cache" && value.trim() == "true"
+        })
+      }) {
+        println!("cargo:rustc-cfg=moli_v8_pa_thread_cache_v1");
+      }
+    }
 
     return;
   }

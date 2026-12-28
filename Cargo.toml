@@ -115,6 +115,8 @@ v8_enable_pointer_compression = []
 v8_enable_multi_cage = ["v8_enable_pointer_compression"]
 v8_enable_sandbox = ["v8_enable_pointer_compression"]
 v8_enable_v8_checks = []
+# Expose explicit process-owner controls. No automatic allocator changes.
+moli_pa_thread_cache = []
 
 [dependencies]
 bitflags = "2.5"
