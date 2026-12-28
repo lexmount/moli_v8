@@ -126,6 +126,7 @@ jobs:
           - { target: x86_64-apple-darwin, runner: macos-15-intel }
           - { target: aarch64-apple-darwin, runner: macos-15 }
           - { target: x86_64-pc-windows-msvc, runner: windows-2025 }
+          - { target: aarch64-pc-windows-msvc, runner: windows-11-arm }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
@@ -144,13 +145,16 @@ jobs:
         shell: bash
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
+          test "$(rustc -vV | tr -d '\r' | sed -n 's/^host: //p')" = "$TARGET"
           export RUSTY_V8_ARCHIVE="$GITHUB_WORKSPACE/dist"
+          export MOLI_V8_REQUIRE_THINLTO=1
           export RUSTFLAGS="-C linker-plugin-lto"
+          args=(--locked --release --features v8_enable_pointer_compression,moli_pa_thread_cache)
           expected=enabled
           case "$RUNNER_OS" in
             Windows)
-              export RUSTFLAGS="$RUSTFLAGS -C linker=rust-lld"
+              # Exercise host proc macros too, as in an ordinary Cargo build.
+              export RUSTFLAGS="$RUSTFLAGS -C linker=rust-lld -C prefer-dynamic=no"
               expected=unavailable
               ;;
             macOS)
@@ -165,6 +169,6 @@ jobs:
           else
             (cd dist && sha256sum *.rs *.zst > SHA256SUMS)
           fi
-          args=(--locked --release --target "$TARGET" --features v8_enable_pointer_compression,moli_pa_thread_cache)
+          if [[ "$RUNNER_OS" != Windows ]]; then args+=(--target "$TARGET"); fi
           cargo test "${args[@]}" --test test_callback_return_slots
           cargo run "${args[@]}" --example pa_thread_cache -- "$expected"
