@@ -1,4 +1,9 @@
 # Copyright 2018-2019 the Deno authors. All rights reserved. MIT license.
+declare_args() {
+  # Build the optional ABI only. The process owner must activate it at runtime.
+  moli_build_pa_thread_cache = false
+}
+
 import("//build/config/host_byteorder.gni")
 
 static_library("rusty_v8") {
@@ -37,6 +42,14 @@ static_library("rusty_v8") {
     "//build/config/compiler:thin_archive",
   ]
   configs += [ ":rusty_v8_config" ]
+  if (moli_build_pa_thread_cache) {
+    assert(is_linux && current_cpu == "x64" && !is_component_build,
+           "The Moli PA bridge requires a static x64 GNU/Linux archive")
+    sources += [ "src/partition_alloc_thread_cache.cc" ]
+    # This group exports allocator_core, allocator_shim and the generated
+    # buildflags of the exact same PA build as //v8:v8_internal_headers.
+    deps += [ "//third_party/partition_alloc/src/partition_alloc" ]
+  }
 }
 
 config("rusty_v8_config") {
