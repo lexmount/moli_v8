@@ -1,0 +1,138 @@
+name: Moli V8 bindings ThinLTO
+
+on:
+  pull_request:
+    branches: [moli-158.1.0]
+    paths:
+      - .github/workflows/moli-bindings.yml
+      - Cargo.toml
+      - Cargo.lock
+      - BUILD.gn
+      - build.rs
+      - src/**
+      - tools/moli/**
+      - tests/test_callback_return_slots.rs
+      - examples/pa_thread_cache.rs
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bindings-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - id: plan
+        run: echo "matrix=$(python3 tools/moli/release.py)" >> "$GITHUB_OUTPUT"
+
+  bindings:
+    needs: plan
+    name: ThinLTO / ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      RUSTUP_TOOLCHAIN: "1.100.0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - run: |
+          git config --global core.symlinks true
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Install LLVM and Linux target headers
+        if: runner.os == 'Linux'
+        run: |
+          . /etc/os-release
+          curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor | sudo tee /usr/share/keyrings/llvm.gpg >/dev/null
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-23 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-23 llvm-23 lld-23 zstd libglib2.0-dev
+          echo "CLANG_BASE_PATH=/usr/lib/llvm-23" >> "$GITHUB_ENV"
+          case "$TARGET" in
+            armv7-*) sudo apt-get install -y g++-arm-linux-gnueabihf libc6-i386 lib32gcc-s1 ;;
+            aarch64-unknown-linux-gnu)
+              sudo apt-get install -y g++-aarch64-linux-gnu
+              echo "RUSTY_V8_GLIBC_PREFIX=/usr/aarch64-linux-gnu" >> "$GITHUB_ENV"
+              ;;
+          esac
+      - name: Install LLVM on Apple Silicon and Windows x64 hosts
+        if: runner.os != 'Linux'
+        run: |
+          if [[ $RUNNER_OS == macOS ]]; then
+            command -v zstd || brew install zstd
+            name=LLVM-23.1.5-macOS-ARM64.tar.xz
+            hash=aba592b4a15e8f90c634c5367b51ec8418b8bcd2829865db331a17dc9418dcff
+          else
+            command -v zstd || choco install zstandard -y
+            name=clang%2Bllvm-23.1.5-x86_64-pc-windows-msvc.tar.xz
+            hash=62fdada7f6fa2b73856486dfbbdba3d2c1882991621615bcb55c60207611c6d4
+          fi
+          cd "$RUNNER_TEMP"
+          curl --retry 3 -fsSL "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.5/$name" -o llvm.tar.xz
+          python3 - "$hash" <<'PY'
+          import hashlib, sys
+          with open("llvm.tar.xz", "rb") as archive:
+              if hashlib.file_digest(archive, "sha256").hexdigest() != sys.argv[1]:
+                  sys.exit("LLVM archive digest mismatch")
+          PY
+          mkdir llvm
+          tar -xJf llvm.tar.xz --strip-components=1 -C llvm
+          rm llvm.tar.xz
+          echo "CLANG_BASE_PATH=$RUNNER_TEMP/llvm" >> "$GITHUB_ENV"
+      - name: Build and verify the binding objects against the native archive
+        run: tools/moli/build.sh "$TARGET" --bindings-thinlto
+      - name: Run optimized callback tests on native hosts
+        if: matrix.target == 'x86_64-unknown-linux-gnu' || matrix.target == 'aarch64-apple-darwin' || matrix.target == 'x86_64-pc-windows-msvc'
+        run: |
+          export RUSTY_V8_ARCHIVE="$GITHUB_WORKSPACE/target/thinlto/$TARGET/dist"
+          export RUSTFLAGS="-C linker-plugin-lto"
+          case "$RUNNER_OS" in
+            Windows) export RUSTFLAGS="$RUSTFLAGS -C linker=rust-lld" ;;
+            macOS)
+              # Match the deployment target of the r7 archive. V8's
+              # time_apple.o needs NSDate in the standalone test.
+              export MACOSX_DEPLOYMENT_TARGET=13.0
+              export CCC_OVERRIDE_OPTIONS='#s/^-Wl,-plugin-opt=O([0-3]),-plugin-opt=mcpu=(apple-[^,]+|penryn)$/-Wl,--lto-O\1,-mcpu,\2/'
+              export RUSTFLAGS="$RUSTFLAGS -C link-arg=-fuse-ld=$CLANG_BASE_PATH/bin/ld64.lld -C link-arg=-Wl,-framework,Foundation"
+              ;;
+          esac
+          cargo test --locked --release --target "$TARGET" --features v8_enable_pointer_compression --test test_callback_return_slots
+      - name: Exercise thread cache ownership, cross-thread frees and purging
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          export RUSTY_V8_ARCHIVE="$GITHUB_WORKSPACE/target/thinlto/$TARGET/dist"
+          export RUSTFLAGS="-C linker-plugin-lto"
+          cargo run --locked --release --target "$TARGET" \
+            --features v8_enable_pointer_compression,moli_pa_thread_cache --example pa_thread_cache -- enabled
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: v8-${{ matrix.target }}
+          path: |
+            target/thinlto/${{ matrix.target }}/dist/*.rs
+            target/thinlto/${{ matrix.target }}/dist/*.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7

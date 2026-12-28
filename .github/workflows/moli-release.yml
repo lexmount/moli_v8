@@ -13,6 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
+      rebuild: ${{ steps.plan.outputs.rebuild }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -21,6 +22,11 @@ jobs:
         run: |
           test "$GITHUB_REF_NAME" = "$(cat tools/moli/release-tag)"
           echo "matrix=$(python3 tools/moli/release.py)" >> "$GITHUB_OUTPUT"
+          if [[ $GITHUB_REF_NAME == "$(cat tools/moli/engine-tag)" ]]; then
+            echo "rebuild=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rebuild=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Check the Moli bridges before building Chromium dependencies
         run: |
           flags=(-std=c++23 -fsyntax-only -I. -Igen/include -DMOLI_V8_IN_TREE
@@ -29,20 +35,28 @@ jobs:
           g++ "${flags[@]}" -DV8_COMPRESS_POINTERS -DV8_COMPRESS_POINTERS_IN_SHARED_CAGE \
             -DV8_31BIT_SMIS_ON_64BIT_ARCH src/*_ext.cc
       - name: Prepare the shared ICU packages
+        if: steps.plan.outputs.rebuild == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends icu-devtools
           git submodule update --init --checkout --depth 1 -- third_party/icu
           tools/moli/prepare-icu.sh target/moli-icu
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: steps.plan.outputs.rebuild == 'true'
         with:
           name: moli-icu
           path: target/moli-icu/
           if-no-files-found: error
           retention-days: 7
 
+  bindings:
+    needs: plan
+    if: needs.plan.outputs.rebuild == 'false'
+    uses: ./.github/workflows/moli-bindings.yml
+
   build:
     needs: plan
+    if: needs.plan.outputs.rebuild == 'true'
     name: ${{ matrix.target }} (${{ matrix.variant }})
     strategy:
       fail-fast: false
@@ -123,7 +137,11 @@ jobs:
           retention-days: 7
 
   publish:
-    needs: build
+    needs: [plan, build, bindings]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      ((needs.build.result == 'success' && needs.bindings.result == 'skipped') ||
+       (needs.bindings.result == 'success' && needs.build.result == 'skipped'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -144,6 +162,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          notes="Generated Rust bindings and libraries from $GITHUB_SHA for all 12 targets."
+          engine=$(cat tools/moli/engine-tag)
+          if [[ $engine != "$GITHUB_REF_NAME" ]]; then
+            notes+=" Each archive combines LLVM 23 ThinLTO bindings with the verified $engine engine."
+            notes+=" Linux x86_64 includes the PartitionAlloc thread cache API for standalone executables."
+          fi
           gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
             --title "Moli V8 $GITHUB_REF_NAME" \
-            --notes "Release archives and generated bindings for Moli from $GITHUB_SHA."
+            --notes "$notes"
