@@ -4,6 +4,20 @@ use super::*;
 const TARGETS: &str = include_str!("targets.txt");
 const TAG: &str = include_str!("release-tag");
 
+pub(super) fn supports_pa_thread_cache(target: &str) -> bool {
+  TARGETS.lines().any(|line| {
+    let mut fields = line.split_whitespace();
+    fields.next() == Some(target) && fields.nth(2) == Some("pa")
+  })
+}
+
+pub(super) fn emit_allocator(target: &str) {
+  println!("cargo:rustc-cfg=moli_v8_pa_thread_cache_v1");
+  if target.ends_with("-windows-msvc") {
+    println!("cargo:rustc-cfg=moli_v8_pa_rust_allocator");
+  }
+}
+
 fn supported(target: &str, suffix: &str) -> bool {
   let variant = match suffix {
     "" => "default",

@@ -1,5 +1,11 @@
 # Copyright 2018-2019 the Deno authors. All rights reserved. MIT license.
 import("//build/config/host_byteorder.gni")
+import("//build/toolchain/toolchain.gni")
+
+declare_args() {
+  # Build the optional ABI only. The process owner must activate it at runtime.
+  moli_build_pa_thread_cache = false
+}
 
 static_library("rusty_v8") {
   complete_static_lib = true
@@ -32,6 +38,15 @@ static_library("rusty_v8") {
     # reach us through //v8:v8.
     "//v8:v8_internal_headers",
   ]
+  if (moli_build_pa_thread_cache) {
+    # Separate from V8's shared pointer cage. ARMv7 uses 32-bit pointers.
+    assert(!is_component_build && (is_mac || is_win || (is_linux && !use_musl)),
+           "The PA bridge requires a standalone desktop malloc shim")
+    sources += [ "src/partition_alloc_thread_cache.cc" ]
+    # This group exports allocator_core, allocator_shim and the generated
+    # buildflags of the exact same PA build as //v8:v8_internal_headers.
+    deps += [ "//third_party/partition_alloc/src/partition_alloc" ]
+  }
   configs -= [
     "//build/config/compiler:default_init_stack_vars",
     "//build/config/compiler:thin_archive",
