@@ -104,29 +104,6 @@ jobs:
           echo "CLANG_BASE_PATH=$RUNNER_TEMP/llvm" >> "$GITHUB_ENV"
       - name: Build and verify the binding objects against the native archive
         run: tools/moli/build.sh "$TARGET" --bindings-thinlto
-      - name: Run optimized callback tests on native hosts
-        if: matrix.target == 'x86_64-unknown-linux-gnu' || matrix.target == 'aarch64-apple-darwin' || matrix.target == 'x86_64-pc-windows-msvc'
-        run: |
-          export RUSTY_V8_ARCHIVE="$GITHUB_WORKSPACE/target/thinlto/$TARGET/dist"
-          export RUSTFLAGS="-C linker-plugin-lto"
-          case "$RUNNER_OS" in
-            Windows) export RUSTFLAGS="$RUSTFLAGS -C linker=rust-lld" ;;
-            macOS)
-              # Match the deployment target of the r7 archive. V8's
-              # time_apple.o needs NSDate in the standalone test.
-              export MACOSX_DEPLOYMENT_TARGET=13.0
-              export CCC_OVERRIDE_OPTIONS='#s/^-Wl,-plugin-opt=O([0-3]),-plugin-opt=mcpu=(apple-[^,]+|penryn)$/-Wl,--lto-O\1,-mcpu,\2/'
-              export RUSTFLAGS="$RUSTFLAGS -C link-arg=-fuse-ld=$CLANG_BASE_PATH/bin/ld64.lld -C link-arg=-Wl,-framework,Foundation"
-              ;;
-          esac
-          cargo test --locked --release --target "$TARGET" --features v8_enable_pointer_compression --test test_callback_return_slots
-      - name: Exercise thread cache ownership, cross-thread frees and purging
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: |
-          export RUSTY_V8_ARCHIVE="$GITHUB_WORKSPACE/target/thinlto/$TARGET/dist"
-          export RUSTFLAGS="-C linker-plugin-lto"
-          cargo run --locked --release --target "$TARGET" \
-            --features v8_enable_pointer_compression,moli_pa_thread_cache --example pa_thread_cache -- enabled
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: v8-${{ matrix.target }}
@@ -136,3 +113,58 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
+
+  smoke:
+    needs: bindings
+    name: Native test / ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
+          - { target: x86_64-apple-darwin, runner: macos-15-intel }
+          - { target: aarch64-apple-darwin, runner: macos-15 }
+          - { target: x86_64-pc-windows-msvc, runner: windows-2025 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      TARGET: ${{ matrix.target }}
+      RUSTUP_TOOLCHAIN: "1.101.0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: v8-${{ matrix.target }}
+          path: dist
+      - name: Check callbacks and thread cache ownership in the packaged library
+        shell: bash
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
+          export RUSTY_V8_ARCHIVE="$GITHUB_WORKSPACE/dist"
+          export RUSTFLAGS="-C linker-plugin-lto"
+          expected=enabled
+          case "$RUNNER_OS" in
+            Windows)
+              export RUSTFLAGS="$RUSTFLAGS -C linker=rust-lld"
+              expected=unavailable
+              ;;
+            macOS)
+              export MACOSX_DEPLOYMENT_TARGET=13.0
+              export CCC_OVERRIDE_OPTIONS='#s/^-Wl,-plugin-opt=O([0-3]),-plugin-opt=mcpu=(apple-[^,]+|penryn)$/-Wl,--lto-O\1,-mcpu,\2/'
+              lld="$(dirname "$(rustc --print target-libdir)")/bin/gcc-ld/ld64.lld"
+              export RUSTFLAGS="$RUSTFLAGS -C link-arg=-fuse-ld=$lld -C link-arg=-Wl,-framework,Foundation"
+              ;;
+          esac
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            (cd dist && shasum -a 256 *.rs *.zst > SHA256SUMS)
+          else
+            (cd dist && sha256sum *.rs *.zst > SHA256SUMS)
+          fi
+          args=(--locked --release --target "$TARGET" --features v8_enable_pointer_compression,moli_pa_thread_cache)
+          cargo test "${args[@]}" --test test_callback_return_slots
+          cargo run "${args[@]}" --example pa_thread_cache -- "$expected"

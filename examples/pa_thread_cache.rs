@@ -28,11 +28,13 @@ fn main() {
     .map(|i| {
       let barrier = Arc::clone(&barrier);
       std::thread::spawn(move || {
-        let values = vec![i as u8 + 1; 80 + i];
+        // Cover small, renderer-sized and above-limit allocations.
+        let size = [80, 4096, 32 * 1024 - 64, 64 * 1024][i];
+        let values = vec![i as u8 + 1; size];
         std::hint::black_box(&values);
         barrier.wait();
         barrier.wait();
-        let scratch = vec![i as u8; 108 + i];
+        let scratch = vec![i as u8; size];
         std::hint::black_box(scratch);
         values
       })
@@ -45,7 +47,8 @@ fn main() {
   controller.request_purge();
   barrier.wait();
   for (i, worker) in workers.into_iter().enumerate() {
-    assert_eq!(worker.join().unwrap(), vec![i as u8 + 1; 80 + i]);
+    let values = worker.join().unwrap();
+    assert!(values.iter().all(|&byte| byte == i as u8 + 1));
   }
   std::thread::spawn(move || {
     for (i, mut bytes) in old.into_iter().enumerate() {

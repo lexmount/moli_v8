@@ -166,7 +166,7 @@ jobs:
           engine=$(cat tools/moli/engine-tag)
           if [[ $engine != "$GITHUB_REF_NAME" ]]; then
             notes+=" Each archive combines LLVM 23 ThinLTO bindings with the verified $engine engine."
-            notes+=" Linux x86_64 includes the PartitionAlloc thread cache API for standalone executables."
+            notes+=" Linux glibc and macOS archives for x86_64 and arm64 include the standalone PartitionAlloc thread cache API."
           fi
           gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
             --title "Moli V8 $GITHUB_REF_NAME" \
