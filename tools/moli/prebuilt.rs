@@ -2,6 +2,7 @@
 use super::*;
 
 const TARGETS: &str = include_str!("targets.txt");
+const ENGINE: &str = include_str!("engine-tag");
 const TAG: &str = include_str!("release-tag");
 
 fn supported(target: &str, suffix: &str) -> bool {
@@ -100,18 +101,54 @@ fn watch_override(key: &str, path: Option<&Path>) {
   println!("cargo:rerun-if-changed={}", path.display());
 }
 
+fn plugin_lto(flags: &str) -> bool {
+  flags
+    .split('\x1f')
+    .filter_map(|flag| {
+      let option = flag.strip_prefix("-C").unwrap_or(flag);
+      match option {
+        "linker-plugin-lto" => Some(true),
+        "linker-plugin-lto=no"
+        | "linker-plugin-lto=off"
+        | "linker-plugin-lto=false" => Some(false),
+        _ => option.strip_prefix("linker-plugin-lto=").map(|_| true),
+      }
+    })
+    .next_back()
+    .unwrap_or(false)
+}
+
+fn check_llvm() {
+  let rustc = env::var_os("RUSTC").unwrap();
+  let version = Command::new(rustc)
+    .arg("-vV")
+    .output()
+    .expect("run rustc -vV");
+  assert!(version.status.success());
+  let version = String::from_utf8(version.stdout).unwrap();
+  let llvm = version
+    .lines()
+    .find_map(|line| line.strip_prefix("LLVM version: "))
+    .and_then(|v| v.split('.').next())
+    .expect("rustc LLVM version");
+  assert_eq!(llvm, "23", "The Moli V8 ThinLTO archive requires LLVM 23");
+}
+
 pub(super) fn install() -> bool {
-  let target = env::var("TARGET").unwrap();
+  install_for(&env::var("TARGET").unwrap(), false)
+}
+
+pub(super) fn install_for(target: &str, bindings_only: bool) -> bool {
   let local = env::var_os("RUSTY_V8_ARCHIVE").map(PathBuf::from);
   check_prebuilt_features(
-    &target,
+    target,
     local.as_deref(),
     env::var_os("CARGO_FEATURE_V8_ENABLE_V8_CHECKS").is_some(),
     multi_cage_requested(),
   );
   let features = prebuilt_features_suffix();
   let required = requires_moli_archive();
-  if prebuilt_profile() != "release" || !supported(&target, &features) {
+  if prebuilt_profile() != "release" || !supported(target, &features) {
     assert!(
       !required,
       "No Moli V8 release for {target} with features {features}"
@@ -146,7 +183,16 @@ pub(super) fn install() -> bool {
     return false;
   }
 
-  let tag = TAG.trim();
+  // The producer and consumers without linker plugin LTO can use the
+  // already published native engine. Only the mixed archive ships on a
+  // bindings-only release. Never fall back after a failed verification.
+  let bitcode = !bindings_only
+    && (TAG.trim() != ENGINE.trim() || local.is_some())
+    && plugin_lto(&env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default());
+  let tag = if bitcode { TAG.trim() } else { ENGINE.trim() };
+  if bitcode {
+    check_llvm();
+  }
   let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
   let url = |file: &str| match &local {
     Some(dir) => {
@@ -167,7 +213,7 @@ pub(super) fn install() -> bool {
   ) {
     // While a new release is building, desktop targets can still consume
     // the upstream archive and compile just the small bridge translation units.
-    if required || local.is_some() {
+    if required || local.is_some() || bitcode || bindings_only {
       panic!("Cannot load Moli V8 release {tag}: {err}");
     }
     println!(
@@ -179,7 +225,12 @@ pub(super) fn install() -> bool {
   let sums = fs::read_to_string(manifest).expect("read Moli V8 SHA256SUMS");
   let suffix = format!("{features}_release_{target}");
   let binding = format!("src_binding{suffix}.rs");
-  let (archive, digest) = release_archive(&sums, &static_lib_name(&suffix));
+  let library = if bitcode {
+    static_lib_name(&format!("{features}_release_llvm23_{target}"))
+  } else {
+    static_lib_name(&suffix)
+  };
+  let (archive, digest) = release_archive(&sums, &library);
   let binding_digest = checksum(&sums, &binding)
     .unwrap_or_else(|| panic!("Missing {binding} in SHA256SUMS"));
   if let Some(pin) = pinned_archive_sha256() {
@@ -195,9 +246,32 @@ pub(super) fn install() -> bool {
     Some(&format!("{tag}/{binding}")),
     Some(binding_digest),
   );
+  println!(
+    "cargo:rustc-env=RUSTY_V8_SRC_BINDING_PATH={}",
+    binding_path.display()
+  );
+  println!("cargo:rustc-link-search=native={}", out.display());
+  if !env_bool("RUSTY_V8_SKIP_DOWNLOAD") {
+    // Keep the verified native input separate from the mixed archive so a
+    // subsequent regular build can never pick up an LLVM bitcode object.
+    let out = if bindings_only {
+      let native = out.join("native");
+      fs::create_dir_all(&native).unwrap();
+      native
+    } else {
+      out
+    };
+    download_artifact(
+      &[url(&archive)],
+      &out.join(static_lib_name("")),
+      Some(&format!("{tag}/{archive}")),
+      Some(digest),
+    );
+  }
   // The release script writes this marker only after checking the
   // archive's public C symbols. Both files are covered by SHA256SUMS.
-  if pa_bridge_requested()
+  if !bindings_only
+    && pa_bridge_requested()
     && !env_bool("RUSTY_V8_SKIP_DOWNLOAD")
     && has_pa_thread_cache_v1(
       &fs::read_to_string(&binding_path)
@@ -205,19 +279,6 @@ pub(super) fn install() -> bool {
     )
   {
     println!("cargo:rustc-cfg=moli_v8_pa_thread_cache_v1");
-  }
-  println!(
-    "cargo:rustc-env=RUSTY_V8_SRC_BINDING_PATH={}",
-    binding_path.display()
-  );
-  println!("cargo:rustc-link-search=native={}", out.display());
-  if !env_bool("RUSTY_V8_SKIP_DOWNLOAD") {
-    download_artifact(
-      &[url(&archive)],
-      &out.join(static_lib_name("")),
-      Some(&format!("{tag}/{archive}")),
-      Some(digest),
-    );
   }
   true
 }
@@ -227,6 +288,15 @@ mod tests {
   use super::*;
 
   const LINUX: &str = "x86_64-unknown-linux-gnu";
+
+  #[test]
+  fn plugin_lto_selection() {
+    assert!(!plugin_lto(""));
+    assert!(!plugin_lto("-Clto=thin"));
+    assert!(plugin_lto("-Clinker-plugin-lto"));
+    assert!(plugin_lto("-C\x1flinker-plugin-lto=yes"));
+    assert!(!plugin_lto("-Clinker-plugin-lto\x1f-Clinker-plugin-lto=no"));
+  }
 
   #[test]
   fn moli_release_variants() {
