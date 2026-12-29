@@ -377,10 +377,12 @@ pub unsafe fn make_garbage_collected<T: GarbageCollected + 'static>(
   assert!(!pointer.is_null());
 
   unsafe {
-    let pointer = &mut *(pointer as *mut RustObjConcrete<T>);
-    let value_ptr = std::ptr::addr_of_mut!(pointer.value);
+    // Initialize the two fields without creating a Rust reference to a
+    // record whose payload and trait-object pointer are not yet initialized.
+    let record = pointer.cast::<RustObjConcrete<T>>();
+    let value_ptr = std::ptr::addr_of_mut!((*record).value);
     value_ptr.write(obj);
-    std::ptr::addr_of_mut!(pointer.dynamic).write(value_ptr as _);
+    std::ptr::addr_of_mut!((*record).dynamic).write(value_ptr as _);
   }
 
   UnsafePtr {
@@ -396,8 +398,9 @@ unsafe fn get_value_from_rust_obj<T: GarbageCollected>(
   obj: *mut RustObj,
 ) -> *const T {
   unsafe {
-    let obj = &mut *(obj as *mut RustObjConcrete<T>);
-    std::ptr::addr_of_mut!(obj.value)
+    // Project the shared payload without borrowing the enclosing record
+    // exclusively. Other handles and the marker can already be reading it.
+    std::ptr::addr_of!((*obj.cast::<RustObjConcrete<T>>()).value)
   }
 }
 

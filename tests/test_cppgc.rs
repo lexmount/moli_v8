@@ -235,6 +235,36 @@ fn execute_script(
 }
 
 #[test]
+fn cppgc_shared_payload_reads() {
+  let _guard = setup::sequential_test();
+  let mut isolate = v8::Isolate::new(v8::CreateParams::default());
+
+  // The payload has no managed edges.
+  struct Payload(u32);
+  unsafe impl GarbageCollected for Payload {
+    fn trace(&self, _: &mut Visitor) {}
+
+    fn get_name(&self) -> &'static std::ffi::CStr {
+      c"Payload"
+    }
+  }
+
+  // Keep a persistent root and read through it while the stack handle's
+  // shared borrow is live. Neither access requires exclusive ownership.
+  let handle = unsafe {
+    v8::cppgc::make_garbage_collected(
+      isolate.get_cpp_heap().unwrap(),
+      Payload(7),
+    )
+  };
+  let root = v8::cppgc::Persistent::new(&handle);
+  let first = unsafe { handle.as_ref() };
+  let second = root.get().unwrap();
+  assert!(std::ptr::eq(first, second));
+  assert_eq!(first.0, 7);
+}
+
+#[test]
 fn cppgc_cell() {
   struct Wrap {
     int: GcCell<i32>,
