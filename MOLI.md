@@ -111,6 +111,12 @@ RUSTFLAGS="-C linker-plugin-lto" cargo test --locked --lib --tests \
 - `src/context_ext.cc` exposes backup-incumbent-context scopes, cached getter
   templates and receiver access checks. Global detachment and context disposal
   use the upstream bindings.
+- `src/function_ext.cc` and `src/message_ext.cc` expose bound function targets
+  and script origin options. `src/isolate_ext.cc` and
+  `src/shared_array_buffer_ext.cc` expose the existing embedder callbacks
+  and conditional feature installation. For r6, r7 and r12, Cargo compiles
+  these four bridges against the bundled headers. Source builds include
+  them in the static library through `BUILD.gn`.
 - `src/inspector_context_ext.cc` and `src/inspector_session_ext.cc` expose the
   inspector context/session operations required by Moli's CDP implementation.
   Keep the session state vector opaque. The archive's CRDTP helpers own its
