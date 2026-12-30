@@ -1,4 +1,5 @@
 # Copyright 2018-2019 the Deno authors. All rights reserved. MIT license.
+import("//build/config/compiler/compiler.gni")
 import("//build/config/host_byteorder.gni")
 import("//build/toolchain/toolchain.gni")
 
@@ -53,6 +54,13 @@ static_library("rusty_v8") {
     "//build/config/compiler:default_init_stack_vars",
     "//build/config/compiler:thin_archive",
   ]
+  if (moli_bindings_thinlto && is_linux && !use_musl && current_cpu == "x64" &&
+      !is_debug && symbol_level == 1) {
+    # Importing these line tables makes LLVM emit extra .eh_frame entries
+    # for Rust functions in the same module. Final stripping keeps them.
+    configs -= [ "//build/config/compiler:default_symbols" ]
+    configs += [ "//build/config/compiler:no_symbols" ]
+  }
   configs += [ ":rusty_v8_config" ]
 }
 
