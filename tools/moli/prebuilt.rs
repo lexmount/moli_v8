@@ -103,35 +103,6 @@ fn watch_override(key: &str, path: Option<&Path>) {
   println!("cargo:rerun-if-changed={}", path.display());
 }
 
-fn plugin_lto(flags: &str) -> bool {
-  flags
-    .split('\x1f')
-    .filter_map(|flag| {
-      let option = flag
-        .strip_prefix("-C")
-        .or_else(|| flag.strip_prefix("--codegen="))
-        .unwrap_or(flag);
-      match option {
-        "linker-plugin-lto" => Some(true),
-        "linker-plugin-lto=no"
-        | "linker-plugin-lto=off"
-        | "linker-plugin-lto=false" => Some(false),
-        _ => option.strip_prefix("linker-plugin-lto=").map(|_| true),
-      }
-    })
-    .next_back()
-    .unwrap_or(false)
-}
-
-fn require_thinlto(flags: &str) {
-  assert!(
-    plugin_lto(flags),
-    "Moli V8 prebuilt libraries require -C linker-plugin-lto. \
-     RUSTFLAGS or CARGO_ENCODED_RUSTFLAGS replaces target rustflags. \
-     Unset the override or use target-specific Cargo rustflags."
-  );
-}
-
 fn check_llvm() {
   let rustc = env::var_os("RUSTC").unwrap();
   let version = Command::new(rustc)
@@ -194,7 +165,6 @@ pub(super) fn install() -> bool {
     return false;
   }
 
-  require_thinlto(&env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default());
   check_llvm();
   let tag = TAG.trim();
   let library = static_lib_name(&format!("{features}_release_llvm23_{target}"));
@@ -269,35 +239,6 @@ mod tests {
   use super::*;
 
   const LINUX: &str = "x86_64-unknown-linux-gnu";
-
-  #[test]
-  fn plugin_lto_selection() {
-    assert!(!plugin_lto(""));
-    assert!(!plugin_lto("-Clto=thin"));
-    assert!(plugin_lto("-Clinker-plugin-lto"));
-    assert!(plugin_lto("-C\x1flinker-plugin-lto=yes"));
-    assert!(plugin_lto("--codegen=linker-plugin-lto"));
-    assert!(plugin_lto("-Clinker-plugin-lto=no\x1f-Clinker-plugin-lto"));
-    assert!(!plugin_lto("-Clinker-plugin-lto\x1f-Clinker-plugin-lto=no"));
-  }
-
-  #[test]
-  #[should_panic(expected = "require -C linker-plugin-lto")]
-  fn prebuilt_rejects_missing_flags() {
-    require_thinlto("");
-  }
-
-  #[test]
-  #[should_panic(expected = "require -C linker-plugin-lto")]
-  fn prebuilt_rejects_overridden_target_flags() {
-    require_thinlto("-Ctarget-cpu=native");
-  }
-
-  #[test]
-  #[should_panic(expected = "require -C linker-plugin-lto")]
-  fn prebuilt_rejects_explicitly_disabled_lto() {
-    require_thinlto("-Clinker-plugin-lto\x1f-C\x1flinker-plugin-lto=off");
-  }
 
   #[test]
   fn only_desktop_malloc_shims_offer_the_thread_cache() {
