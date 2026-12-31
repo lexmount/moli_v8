@@ -272,6 +272,14 @@ unsafe extern "C" {
     tag: u16,
   ) -> *mut RustObj;
   #[cfg(feature = "moli_cppgc_smi")]
+  fn v8__Object__WrapWithSmi(
+    isolate: *const RealIsolate,
+    wrapper: &Object,
+    value: *const RustObj,
+    tag: u16,
+    field: i32,
+  ) -> bool;
+  #[cfg(feature = "moli_cppgc_smi")]
   fn v8__Object__UnwrapWithSmi(
     isolate: *const RealIsolate,
     wrapper: &Object,
@@ -994,15 +1002,45 @@ impl Object {
     unsafe { UnsafePtr::new(&ptr) }
   }
 
+  /// Set field zero and attach an allocation to an API wrapper. Rejects
+  /// non-API objects, missing slots and out-of-range Smis before writing.
+  ///
+  /// # Safety
+  ///
+  /// As for [`Self::wrap`], the tag must be unique within the heap.
+  #[cfg(feature = "moli_cppgc_smi")]
+  #[inline(always)]
+  pub unsafe fn wrap_with_smi<const TAG: u16, T: GarbageCollected>(
+    isolate: &mut Isolate,
+    wrapper: Local<Object>,
+    value: &impl GetRustObj<T>,
+    field: i32,
+  ) -> bool {
+    const {
+      assert!(TAG < LAST_TAG);
+    }
+    unsafe {
+      v8__Object__WrapWithSmi(
+        isolate.as_real_ptr(),
+        &wrapper,
+        value.get_rust_obj(),
+        TAG,
+        field,
+      )
+    }
+  }
+
   /// Unwrap a cppgc object and read its first internal field in one call.
   /// Returns None for a missing native pointer, a non-API object, or a
-  /// missing or non-Smi field. No JavaScript or coercion is performed.
+  /// non-Smi field. No JavaScript or coercion is performed.
   ///
   /// # Safety
   ///
   /// As for [`Self::unwrap`], keep the pointer on the stack or in a traced
   /// handle. The native slot must be empty or contain an object created
-  /// by [`crate::cppgc::make_garbage_collected`]. The concrete Rust type is
+  /// by [`crate::cppgc::make_garbage_collected`]. Every populated slot
+  /// must have at least one internal field, as established by
+  /// [`Self::wrap_with_smi`], even when its tag differs. The Rust type is
   /// checked even on V8 builds that do not enforce pointer tags.
   #[cfg(feature = "moli_cppgc_smi")]
   #[inline(always)]

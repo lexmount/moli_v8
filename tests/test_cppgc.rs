@@ -425,9 +425,18 @@ fn unwrap_with_smi_reads_only_committed_api_wrappers() {
       Payload(19),
     )
   };
-  unsafe {
-    v8::Object::wrap::<5, Payload>(scope, object, &marker);
+  for invalid in [plain, empty] {
+    assert!(!unsafe {
+      v8::Object::wrap_with_smi::<5, Payload>(scope, invalid, &marker, 38)
+    });
   }
+  assert!(unsafe {
+    v8::Object::wrap_with_smi::<5, Payload>(scope, object, &marker, 38)
+  });
+  let (_, field) =
+    unsafe { v8::Object::unwrap_with_smi::<5, Payload>(scope, object) }
+      .unwrap();
+  assert_eq!(field, 38);
   struct Other;
   unsafe impl GarbageCollected for Other {
     fn trace(&self, _: &mut Visitor) {}
