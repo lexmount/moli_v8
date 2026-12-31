@@ -192,13 +192,19 @@ fn main() {
     return;
   }
 
-  if moli_prebuilt::install() {
-    return;
+  if !moli_prebuilt::install() {
+    print_prebuilt_src_binding_path();
+    download_static_lib_binaries();
+    if !moli_prebuilt::requires_moli_archive() {
+      build_moli_v8_ext(&moli_v8_ext_sources());
+      return;
+    }
   }
-  print_prebuilt_src_binding_path();
-  download_static_lib_binaries();
-  if !moli_prebuilt::requires_moli_archive() {
-    build_moli_v8_ext(&moli_v8_ext_sources());
+  // The published r12 archive predates the combined unwrap. Only opt-in
+  // consumers of that bridge need a local C++ compiler. Source builds
+  // and the upstream fallback already include the translation unit.
+  if cfg!(feature = "moli_cppgc_smi") {
+    build_moli_v8_ext(&[PathBuf::from("src/cppgc_smi_ext.cc")]);
   }
 }
 

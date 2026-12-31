@@ -315,10 +315,15 @@ pub unsafe trait GarbageCollected {
   fn get_name(&self) -> &'static CStr;
 }
 
+// All allocations are 'static. Preserve the type information alongside
+// the existing trace/drop vtable without adding a word to each object.
+trait Allocated: GarbageCollected + std::any::Any {}
+impl<T: GarbageCollected + 'static> Allocated for T {}
+
 #[repr(C)]
 struct RustObjConcrete<T> {
   head: RustObj,
-  dynamic: *mut dyn GarbageCollected,
+  dynamic: *mut dyn Allocated,
   value: T,
 }
 
@@ -420,6 +425,17 @@ impl<T: GarbageCollected> UnsafePtr<T> {
       pointer,
       _phantom: PhantomData,
     })
+  }
+
+  #[cfg(feature = "moli_cppgc_smi")]
+  pub(crate) unsafe fn has_type(&self) -> bool
+  where
+    T: 'static,
+  {
+    // Only the shared prefix is valid before the downcast.
+    let obj = self.pointer.as_ptr().cast::<RustObjConcrete<()>>();
+    let value = unsafe { &*(*obj).dynamic };
+    value.type_id() == std::any::TypeId::of::<T>()
   }
 
   pub unsafe fn as_ref(&self) -> &T {

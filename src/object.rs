@@ -40,6 +40,13 @@ use std::mem::MaybeUninit;
 use std::num::NonZeroI32;
 use std::ptr::null;
 
+#[cfg(feature = "moli_cppgc_smi")]
+#[repr(C)]
+struct UnwrappedSmi {
+  object: *mut RustObj,
+  field: i32,
+}
+
 unsafe extern "C" {
   fn v8__Object__New(isolate: *mut RealIsolate) -> *const Object;
   fn v8__Object__New__with_prototype_and_properties(
@@ -264,6 +271,12 @@ unsafe extern "C" {
     wrapper: *const Object,
     tag: u16,
   ) -> *mut RustObj;
+  #[cfg(feature = "moli_cppgc_smi")]
+  fn v8__Object__UnwrapWithSmi(
+    isolate: *const RealIsolate,
+    wrapper: &Object,
+    tag: u16,
+  ) -> UnwrappedSmi;
   fn v8__Object__IsApiWrapper(this: *const Object) -> bool;
   fn v8__Object__IsCallable(this: *const Object) -> bool;
   fn v8__Object__IsConstructor(this: *const Object) -> bool;
@@ -979,6 +992,35 @@ impl Object {
     let ptr =
       unsafe { v8__Object__Unwrap(isolate.as_real_ptr(), &*wrapper, TAG) };
     unsafe { UnsafePtr::new(&ptr) }
+  }
+
+  /// Unwrap a cppgc object and read its first internal field in one call.
+  /// Returns None for a missing native pointer, a non-API object, or a
+  /// missing or non-Smi field. No JavaScript or coercion is performed.
+  ///
+  /// # Safety
+  ///
+  /// As for [`Self::unwrap`], keep the pointer on the stack or in a traced
+  /// handle. The native slot must be empty or contain an object created
+  /// by [`crate::cppgc::make_garbage_collected`]. The concrete Rust type is
+  /// checked even on V8 builds that do not enforce pointer tags.
+  #[cfg(feature = "moli_cppgc_smi")]
+  #[inline(always)]
+  pub unsafe fn unwrap_with_smi<
+    const TAG: u16,
+    T: GarbageCollected + 'static,
+  >(
+    isolate: &Isolate,
+    wrapper: Local<Object>,
+  ) -> Option<(UnsafePtr<T>, i32)> {
+    const {
+      assert!(TAG < LAST_TAG);
+    }
+    let pair = unsafe {
+      v8__Object__UnwrapWithSmi(isolate.as_real_ptr(), &wrapper, TAG)
+    };
+    let pointer = unsafe { UnsafePtr::<T>::new(&pair.object) }?;
+    unsafe { pointer.has_type() }.then_some((pointer, pair.field))
   }
 
   /// Returns true if this object can be generally used to wrap object objects.
