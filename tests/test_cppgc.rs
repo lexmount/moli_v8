@@ -386,3 +386,83 @@ fn cppgc_cell() {
     }
   }
 }
+
+#[cfg(feature = "moli_cppgc_smi")]
+#[test]
+fn unwrap_with_smi_reads_only_committed_api_wrappers() {
+  let _guard = setup::sequential_test();
+  struct Payload(i32);
+  unsafe impl GarbageCollected for Payload {
+    fn trace(&self, _: &mut Visitor) {}
+    fn get_name(&self) -> &'static std::ffi::CStr {
+      c"Payload"
+    }
+  }
+  let isolate = &mut v8::Isolate::new(Default::default());
+  v8::scope!(let scope, isolate);
+  let context = v8::Context::new(scope, Default::default());
+  let scope = &mut v8::ContextScope::new(scope, context);
+  let template = v8::FunctionTemplate::new_without_callback(scope);
+  let objects = template.instance_template(scope);
+  assert!(objects.set_internal_field_count(1));
+  let object = objects.new_instance(scope).unwrap();
+  let plain = v8::Object::new(scope);
+  let empty = v8::FunctionTemplate::new_without_callback(scope)
+    .instance_template(scope)
+    .new_instance(scope)
+    .unwrap();
+  let id = v8::Integer::new(scope, 37);
+  assert!(object.set_internal_field(0, id.into()));
+  for missing in [plain, empty, object] {
+    assert!(
+      unsafe { v8::Object::unwrap_with_smi::<5, Payload>(scope, missing) }
+        .is_none()
+    );
+  }
+  let marker = unsafe {
+    v8::cppgc::make_garbage_collected(
+      scope.get_cpp_heap().unwrap(),
+      Payload(19),
+    )
+  };
+  for invalid in [plain, empty] {
+    assert!(!unsafe {
+      v8::Object::wrap_with_smi::<5, Payload>(scope, invalid, &marker, 38)
+    });
+  }
+  assert!(unsafe {
+    v8::Object::wrap_with_smi::<5, Payload>(scope, object, &marker, 38)
+  });
+  let (_, field) =
+    unsafe { v8::Object::unwrap_with_smi::<5, Payload>(scope, object) }
+      .unwrap();
+  assert_eq!(field, 38);
+  struct Other;
+  unsafe impl GarbageCollected for Other {
+    fn trace(&self, _: &mut Visitor) {}
+    fn get_name(&self) -> &'static std::ffi::CStr {
+      c"Other"
+    }
+  }
+  assert!(
+    unsafe { v8::Object::unwrap_with_smi::<5, Other>(scope, object) }.is_none()
+  );
+  for n in [-9, 0, 37, 4096] {
+    assert!(object.set_internal_field(0, v8::Integer::new(scope, n).into()));
+    scope.low_memory_notification();
+    let (ptr, field) =
+      unsafe { v8::Object::unwrap_with_smi::<5, Payload>(scope, object) }
+        .unwrap();
+    assert_eq!(field, n);
+    assert_eq!(unsafe { ptr.as_ref() }.0, 19);
+  }
+  let text = v8::String::new(scope, "37").unwrap();
+  let fraction = v8::Number::new(scope, 37.5);
+  for wrong in [text.into(), fraction.into(), v8::undefined(scope).into()] {
+    assert!(object.set_internal_field(0, wrong));
+    assert!(
+      unsafe { v8::Object::unwrap_with_smi::<5, Payload>(scope, object) }
+        .is_none()
+    );
+  }
+}
