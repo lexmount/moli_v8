@@ -21,6 +21,11 @@ use crate::scope::PinScope;
 use crate::support::Opaque;
 
 unsafe extern "C" {
+  #[cfg(feature = "moli_template_checks")]
+  fn v8__FunctionTemplate__HasObjectInstance(
+    template: &crate::FunctionTemplate,
+    object: &crate::Object,
+  ) -> bool;
   fn v8__Local__New(
     isolate: *mut RealIsolate,
     other: *const Data,
@@ -325,6 +330,26 @@ impl<'s, T> Local<'s, T> {
 pub struct Global<T> {
   data: NonNull<T>,
   isolate_liveness: NonNull<IsolateLiveness>,
+}
+
+#[cfg(feature = "moli_template_checks")]
+impl Global<crate::FunctionTemplate> {
+  /// Checks an object against this rooted template without allocating a
+  /// local handle. Includes derived instances, just like
+  /// [`crate::FunctionTemplate::has_instance`].
+  #[inline(always)]
+  pub fn has_object_instance(
+    &self,
+    scope: &PinScope<'_, '_, ()>,
+    object: Local<crate::Object>,
+  ) -> bool {
+    self.get_handle_host().assert_match_isolate(scope);
+    // SAFETY: the scope is live on the owning isolate and the template
+    // stays rooted for this borrow. No reference escapes the native call.
+    unsafe {
+      v8__FunctionTemplate__HasObjectInstance(self.data.as_ref(), &object)
+    }
+  }
 }
 
 impl<T> Global<T> {
