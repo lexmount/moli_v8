@@ -117,6 +117,8 @@ v8_enable_sandbox = ["v8_enable_pointer_compression"]
 v8_enable_v8_checks = []
 # Expose explicit process-owner controls. No automatic allocator changes.
 moli_pa_thread_cache = []
+# Compile the rooted FunctionTemplate check for users of the r12 archive.
+moli_template_checks = []
 
 [dependencies]
 bitflags = "2.5"

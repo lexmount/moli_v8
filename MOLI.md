@@ -107,6 +107,11 @@ RUSTFLAGS="-C linker-plugin-lto" cargo test --locked --lib --tests \
 - Windows shims use `clang-cl`, matching V8's supported Windows compiler and
   the MSVC ABI of the prebuilt archive. V8's public headers use Clang builtins
   and cannot be compiled as C++ translation units by `cl.exe`.
+- `moli_template_checks` exposes `Global<FunctionTemplate>::has_object_instance`.
+  The check uses the rooted template directly. It accepts exact API objects
+  first and preserves V8's inherited and special receiver behavior on a miss.
+  With the r12 prebuilt archive, enabling it compiles one small C++ bridge
+  locally using the archive's header configuration.
 - `src/object_template_ext.cc` exposes the template access checks and lazy
   property side-effect options used by the DOM bindings. Object native data
   properties use upstream's `SetAccessor` bridge to V8's setter V2 API.

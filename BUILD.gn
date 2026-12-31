@@ -16,6 +16,7 @@ static_library("rusty_v8") {
     "src/crdtp_binding.cc",
     "src/context_ext.cc",
     "src/cpu_profiler_ext.cc",
+    "src/function_template_ext.cc",
     "src/inspector_client_ext.cc",
     "src/inspector_context_ext.cc",
     "src/inspector_session_ext.cc",

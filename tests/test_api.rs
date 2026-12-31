@@ -17365,6 +17365,70 @@ fn function_template_has_instance() {
   }
 }
 
+#[cfg(feature = "moli_template_checks")]
+#[test]
+fn rooted_template_object_instances() {
+  let _setup_guard = setup::parallel_test();
+  let isolate = &mut v8::Isolate::new(Default::default());
+  v8::scope!(let scope, isolate);
+  let context = v8::Context::new(scope, Default::default());
+  let scope = &mut v8::ContextScope::new(scope, context);
+
+  let parent = v8::FunctionTemplate::new_without_callback(scope);
+  let child = v8::FunctionTemplate::new_without_callback(scope);
+  let sibling = v8::FunctionTemplate::new_without_callback(scope);
+  child.inherit(parent);
+  sibling.inherit(parent);
+  let rooted = v8::Global::new(scope, child);
+  let base = v8::Global::new(scope, parent);
+  let instance = child.instance_template(scope).new_instance(scope).unwrap();
+  let other = sibling
+    .instance_template(scope)
+    .new_instance(scope)
+    .unwrap();
+  let plain = v8::Object::new(scope);
+  let proxy = v8::Proxy::new(scope, instance, plain).unwrap();
+  for object in [instance, other, plain, proxy.into(), context.global(scope)] {
+    assert_eq!(
+      rooted.has_object_instance(scope, object),
+      child.has_instance(object.into())
+    );
+    assert_eq!(
+      base.has_object_instance(scope, object),
+      parent.has_instance(object.into())
+    );
+  }
+  assert!(rooted.has_object_instance(scope, instance));
+  assert!(base.has_object_instance(scope, instance));
+  assert!(!rooted.has_object_instance(scope, other));
+  assert!(!rooted.has_object_instance(scope, proxy.into()));
+  let null = v8::null(scope).into();
+  assert_eq!(instance.set_prototype(scope, null), Some(true));
+  assert!(rooted.has_object_instance(scope, instance));
+  assert!(base.has_object_instance(scope, instance));
+}
+
+#[cfg(feature = "moli_template_checks")]
+#[test]
+#[should_panic(
+  expected = "attempt to use Handle in an Isolate that is not its host"
+)]
+fn rooted_template_rejects_another_isolate() {
+  let _setup_guard = setup::parallel_test();
+  let first = &mut v8::Isolate::new(Default::default());
+  let template = {
+    v8::scope!(let scope, first);
+    let template = v8::FunctionTemplate::new_without_callback(scope);
+    v8::Global::new(scope, template)
+  };
+  let second = &mut v8::Isolate::new(Default::default());
+  v8::scope!(let scope, second);
+  let context = v8::Context::new(scope, Default::default());
+  let scope = &mut v8::ContextScope::new(scope, context);
+  let object = v8::Object::new(scope);
+  template.has_object_instance(scope, object);
+}
+
 #[test]
 fn function_template_without_callback() {
   let _setup_guard = setup::parallel_test();
