@@ -42,14 +42,16 @@ and LLVM 23 for the C++ bridges. It writes one complete static library
 per target. The release job checks the exact asset list and publishes each
 library alongside the Rust declarations generated in that build.
 
-Moli prebuilt libraries require `-C linker-plugin-lto`, a Rust compiler
-using LLVM 23 and a compatible final linker. The build script checks the
-compiler and flags before downloading the release. The seven desktop
+Moli prebuilt libraries require a Rust compiler using LLVM 23 and a final
+linker that can read the LLVM 23 bitcode in the C++ bridges. The build
+script checks the compiler before downloading the release. The seven desktop
 archives include the [PartitionAlloc thread cache API](tools/moli/partition-alloc.md).
 
-The Moli workspace enables linker plugin LTO in every profile. Set extra
-flags through Cargo's target-specific rustflags. Setting `RUSTFLAGS` or
-`CARGO_ENCODED_RUSTFLAGS` replaces the workspace flags.
+The Moli workspace enables `-C linker-plugin-lto` in every profile for
+cross-language inlining. Downstream builds can also link native Rust
+objects with the same archive. Use Cargo's target-specific rustflags to
+add flags to the workspace defaults. Setting `RUSTFLAGS` or
+`CARGO_ENCODED_RUSTFLAGS` replaces those defaults.
 
 To publish a revision, update [`release-tag`](tools/moli/release-tag) with a
 fresh `moli-<version>-r<number>` tag and commit it on this branch. Start the
