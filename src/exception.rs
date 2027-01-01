@@ -45,6 +45,9 @@ unsafe extern "C" {
   fn v8__StackTrace__CurrentScriptNameOrSourceURL(
     isolate: *mut RealIsolate,
   ) -> *const String;
+  fn v8__StackTrace__CurrentScriptContext(
+    isolate: *mut RealIsolate,
+  ) -> *const Context;
   fn v8__StackTrace__GetFrameCount(this: *const StackTrace) -> int;
   fn v8__StackTrace__GetFrame(
     this: *const StackTrace,
@@ -88,6 +91,20 @@ unsafe extern "C" {
 }
 
 impl StackTrace {
+  /// Returns the context of the topmost JavaScript frame with script data.
+  /// Returns None when no such frame is visible, including a bound native
+  /// function executing as a promise job. Does not collect a stack trace.
+  #[inline]
+  pub fn current_script_context<'s>(
+    scope: &PinScope<'s, '_>,
+  ) -> Option<Local<'s, Context>> {
+    unsafe {
+      scope.cast_local(|sd| {
+        v8__StackTrace__CurrentScriptContext(sd.get_isolate_ptr())
+      })
+    }
+  }
+
   /// Grab a snapshot of the current JavaScript execution stack.
   #[inline(always)]
   pub fn current_stack_trace<'s>(

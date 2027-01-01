@@ -462,8 +462,54 @@ fn build_binding() {
     .expect("Couldn't write bindings!");
 }
 
+// CurrentScriptData takes a C++20 dynamic span. For prebuilt V8 its
+// decorated name depends on the target ABI and Chromium's libc++ namespace,
+// which can differ from that of the host compiling the extension.
+// Read only the archive index, without invoking a target-specific nm.
+fn current_script_data_symbol() -> String {
+  let path =
+    PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(static_lib_name(""));
+  let library = if path.is_file() {
+    path
+  } else {
+    static_lib_path()
+  };
+  let data = object::read::ReadCache::new(
+    fs::File::open(&library).expect("open the linked V8 archive"),
+  );
+  let archive =
+    object::read::archive::ArchiveFile::parse(&data).expect("read V8 archive");
+  let mut symbols = archive
+    .symbols()
+    .expect("read V8 archive symbols")
+    .expect("V8 archive must have an index")
+    .map(|s| s.expect("read V8 symbol").name())
+    .filter_map(|name| std::str::from_utf8(name).ok())
+    .filter(|name| {
+      name
+        .trim_start_matches('_')
+        .starts_with("ZN2v810StackTrace17CurrentScriptDataE")
+        || name.starts_with("?CurrentScriptData@StackTrace@v8@@")
+    });
+  let symbol = symbols.next().expect("V8 StackTrace::CurrentScriptData");
+  assert!(
+    symbols.next().is_none(),
+    "ambiguous CurrentScriptData overload"
+  );
+  assert!(
+    symbol
+      .bytes()
+      .all(|c| c.is_ascii_alphanumeric() || b"_?@$".contains(&c))
+  );
+  format!(r#""{symbol}""#)
+}
+
 fn build_moli_v8_ext(sources: &[PathBuf]) {
   let mut build = cc::Build::new();
+  build.define(
+    "MOLI_V8_CURRENT_SCRIPT_DATA",
+    current_script_data_symbol().as_str(),
+  );
   // OwnedBuffer::as_span() in v8-wasm.h calls unique_ptr::get() in a
   // constexpr function. Bookworm's libstdc++ 12 needs C++23 for that.
   let linux = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux");
