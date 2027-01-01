@@ -29,6 +29,7 @@ apply_patch_if_needed() {
 }
 
 apply_patch_if_needed v8 sampler-start-calibration
+apply_patch_if_needed v8 inspector-json-errors
 if [[ "$1" == ios ]]; then
   apply_patch_if_needed build xcode27-host-linker
   apply_patch_if_needed v8 ios-cage-reservation

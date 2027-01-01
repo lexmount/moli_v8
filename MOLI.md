@@ -137,6 +137,9 @@ RUSTFLAGS="-C linker-plugin-lto" cargo test --locked --lib --tests \
 
 ## Version-specific corrections
 
+- [The Inspector patch](patches/inspector-json-errors.patch) reports a JSON
+  conversion failure as a protocol error with the original request ID.
+  Binary sessions keep the native CBOR path.
 - [The sampler patch](patches/sampler-start-calibration.patch) defers Abseil's
   CPU frequency calibration until `Sampler::Start()` on signal-based platforms.
   Both the CPU profiler and the `--prof` ticker pass through this method before

@@ -1,0 +1,73 @@
+diff --git a/src/inspector/v8-inspector-session-impl.cc b/src/inspector/v8-inspector-session-impl.cc
+index e6825dd..42852ce 100644
+--- a/src/inspector/v8-inspector-session-impl.cc
++++ b/src/inspector/v8-inspector-session-impl.cc
+@@ -187,2 +187,3 @@ protocol::DictionaryValue* V8InspectorSessionImpl::agentState(
+ std::unique_ptr<StringBuffer> V8InspectorSessionImpl::serializeForFrontend(
++    std::optional<int> call_id,
+     std::unique_ptr<protocol::Serializable> message) {
+@@ -192,3 +193,16 @@ std::unique_ptr<StringBuffer> V8InspectorSessionImpl::serializeForFrontend(
+   std::vector<uint8_t> json;
+-  CHECK(ConvertCBORToJSON(SpanFrom(cbor), &json).ok());
++  Status status = ConvertCBORToJSON(SpanFrom(cbor), &json);
++  if (!status.ok()) {
++    // A by-value result can exceed the JSON converter's nesting limit.
++    // Encode only the error and the original call id, never the failed value.
++    auto error =
++        v8_crdtp::DispatchResponse::ServerError(status.ToASCIIString());
++    auto failure =
++        call_id ? v8_crdtp::CreateErrorResponse(*call_id, std::move(error))
++                : v8_crdtp::CreateErrorNotification(std::move(error));
++    cbor = failure->Serialize();
++    json.clear();
++    status = ConvertCBORToJSON(SpanFrom(cbor), &json);
++    DCHECK(status.ok());
++  }
+   return StringBufferFrom(std::move(json));
+@@ -198,3 +212,4 @@ void V8InspectorSessionImpl::SendProtocolResponse(
+     int callId, std::unique_ptr<protocol::Serializable> message) {
+-  m_channel->sendResponse(callId, serializeForFrontend(std::move(message)));
++  m_channel->sendResponse(callId,
++                          serializeForFrontend(callId, std::move(message)));
+ }
+@@ -203,3 +218,4 @@ void V8InspectorSessionImpl::SendProtocolNotification(
+     std::unique_ptr<protocol::Serializable> message) {
+-  m_channel->sendNotification(serializeForFrontend(std::move(message)));
++  m_channel->sendNotification(
++      serializeForFrontend(std::nullopt, std::move(message)));
+ }
+@@ -401,5 +417,4 @@ void V8InspectorSessionImpl::dispatchProtocolMessage(
+     if (!status.ok()) {
+-      m_channel->sendNotification(
+-          serializeForFrontend(v8_crdtp::CreateErrorNotification(
+-              v8_crdtp::DispatchResponse::ParseError(status.ToASCIIString()))));
++      SendProtocolNotification(v8_crdtp::CreateErrorNotification(
++          v8_crdtp::DispatchResponse::ParseError(status.ToASCIIString())));
+       return;
+@@ -422,9 +437,9 @@ void V8InspectorSessionImpl::dispatchProtocolMessage(
+     if (!dispatchable.HasCallId()) {
+-      m_channel->sendNotification(serializeForFrontend(
+-          v8_crdtp::CreateErrorNotification(dispatchable.DispatchError())));
++      SendProtocolNotification(
++          v8_crdtp::CreateErrorNotification(dispatchable.DispatchError()));
+     } else {
+-      m_channel->sendResponse(
++      SendProtocolResponse(
+           dispatchable.CallId(),
+-          serializeForFrontend(v8_crdtp::CreateErrorResponse(
+-              dispatchable.CallId(), dispatchable.DispatchError())));
++          v8_crdtp::CreateErrorResponse(dispatchable.CallId(),
++                                        dispatchable.DispatchError()));
+     }
+diff --git a/src/inspector/v8-inspector-session-impl.h b/src/inspector/v8-inspector-session-impl.h
+index 3afa6c7..bdd805e 100644
+--- a/src/inspector/v8-inspector-session-impl.h
++++ b/src/inspector/v8-inspector-session-impl.h
+@@ -8,2 +8,3 @@
+ #include <memory>
++#include <optional>
+ #include <vector>
+@@ -153,2 +154,3 @@ class V8InspectorSessionImpl : public V8InspectorSession,
+   std::unique_ptr<StringBuffer> serializeForFrontend(
++      std::optional<int> call_id,
+       std::unique_ptr<protocol::Serializable> message);
