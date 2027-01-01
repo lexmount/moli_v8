@@ -137,9 +137,10 @@ RUSTFLAGS="-C linker-plugin-lto" cargo test --locked --lib --tests \
 
 ## Version-specific corrections
 
-- [The Inspector patch](patches/inspector-json-errors.patch) reports a JSON
-  conversion failure as a protocol error with the original request ID.
-  Binary sessions keep the native CBOR path.
+- [The Inspector patch](patches/inspector-json-errors.patch) backports
+  [V8 9aca1b49](https://github.com/v8/v8/commit/9aca1b49b6884460743d4f9963330a3dc8998a41).
+  It returns a protocol error when an Inspector response exceeds the CBOR
+  nesting limit during JSON conversion. Drop it once the pinned V8 includes the fix.
 - [The sampler patch](patches/sampler-start-calibration.patch) defers Abseil's
   CPU frequency calibration until `Sampler::Start()` on signal-based platforms.
   Both the CPU profiler and the `--prof` ticker pass through this method before

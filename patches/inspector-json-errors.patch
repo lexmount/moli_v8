@@ -1,73 +1,110 @@
 diff --git a/src/inspector/v8-inspector-session-impl.cc b/src/inspector/v8-inspector-session-impl.cc
-index e6825dd..42852ce 100644
+index e6825dd..347acd7 100644
 --- a/src/inspector/v8-inspector-session-impl.cc
 +++ b/src/inspector/v8-inspector-session-impl.cc
-@@ -187,2 +187,3 @@ protocol::DictionaryValue* V8InspectorSessionImpl::agentState(
+@@ -187,3 +187,4 @@ protocol::DictionaryValue* V8InspectorSessionImpl::agentState(
  std::unique_ptr<StringBuffer> V8InspectorSessionImpl::serializeForFrontend(
-+    std::optional<int> call_id,
-     std::unique_ptr<protocol::Serializable> message) {
-@@ -192,3 +193,16 @@ std::unique_ptr<StringBuffer> V8InspectorSessionImpl::serializeForFrontend(
+-    std::unique_ptr<protocol::Serializable> message) {
++    std::unique_ptr<protocol::Serializable> message,
++    std::optional<int> callId) {
+   std::vector<uint8_t> cbor = message->Serialize();
+@@ -192,3 +193,13 @@ std::unique_ptr<StringBuffer> V8InspectorSessionImpl::serializeForFrontend(
    std::vector<uint8_t> json;
 -  CHECK(ConvertCBORToJSON(SpanFrom(cbor), &json).ok());
-+  Status status = ConvertCBORToJSON(SpanFrom(cbor), &json);
-+  if (!status.ok()) {
-+    // A by-value result can exceed the JSON converter's nesting limit.
-+    // Encode only the error and the original call id, never the failed value.
-+    auto error =
-+        v8_crdtp::DispatchResponse::ServerError(status.ToASCIIString());
-+    auto failure =
-+        call_id ? v8_crdtp::CreateErrorResponse(*call_id, std::move(error))
-+                : v8_crdtp::CreateErrorNotification(std::move(error));
-+    cbor = failure->Serialize();
-+    json.clear();
-+    status = ConvertCBORToJSON(SpanFrom(cbor), &json);
-+    DCHECK(status.ok());
++  v8_crdtp::Status status = ConvertCBORToJSON(SpanFrom(cbor), &json);
++  if (status.error == v8_crdtp::Error::CBOR_STACK_LIMIT_EXCEEDED &&
++      callId.has_value()) {
++    return serializeForFrontend(
++        v8_crdtp::CreateErrorResponse(
++            callId.value(), v8_crdtp::DispatchResponse::ServerError(
++                                "Failed to convert response to JSON: " +
++                                status.ToASCIIString())),
++        std::nullopt);
 +  }
++  CHECK(status.ok());
    return StringBufferFrom(std::move(json));
-@@ -198,3 +212,4 @@ void V8InspectorSessionImpl::SendProtocolResponse(
+@@ -198,3 +209,4 @@ void V8InspectorSessionImpl::SendProtocolResponse(
      int callId, std::unique_ptr<protocol::Serializable> message) {
 -  m_channel->sendResponse(callId, serializeForFrontend(std::move(message)));
 +  m_channel->sendResponse(callId,
-+                          serializeForFrontend(callId, std::move(message)));
++                          serializeForFrontend(std::move(message), callId));
  }
-@@ -203,3 +218,4 @@ void V8InspectorSessionImpl::SendProtocolNotification(
-     std::unique_ptr<protocol::Serializable> message) {
--  m_channel->sendNotification(serializeForFrontend(std::move(message)));
-+  m_channel->sendNotification(
-+      serializeForFrontend(std::nullopt, std::move(message)));
- }
-@@ -401,5 +417,4 @@ void V8InspectorSessionImpl::dispatchProtocolMessage(
-     if (!status.ok()) {
--      m_channel->sendNotification(
--          serializeForFrontend(v8_crdtp::CreateErrorNotification(
--              v8_crdtp::DispatchResponse::ParseError(status.ToASCIIString()))));
-+      SendProtocolNotification(v8_crdtp::CreateErrorNotification(
-+          v8_crdtp::DispatchResponse::ParseError(status.ToASCIIString())));
-       return;
-@@ -422,9 +437,9 @@ void V8InspectorSessionImpl::dispatchProtocolMessage(
-     if (!dispatchable.HasCallId()) {
--      m_channel->sendNotification(serializeForFrontend(
--          v8_crdtp::CreateErrorNotification(dispatchable.DispatchError())));
-+      SendProtocolNotification(
-+          v8_crdtp::CreateErrorNotification(dispatchable.DispatchError()));
-     } else {
--      m_channel->sendResponse(
-+      SendProtocolResponse(
-           dispatchable.CallId(),
--          serializeForFrontend(v8_crdtp::CreateErrorResponse(
--              dispatchable.CallId(), dispatchable.DispatchError())));
-+          v8_crdtp::CreateErrorResponse(dispatchable.CallId(),
-+                                        dispatchable.DispatchError()));
-     }
 diff --git a/src/inspector/v8-inspector-session-impl.h b/src/inspector/v8-inspector-session-impl.h
-index 3afa6c7..bdd805e 100644
+index 3afa6c7..b3009d2 100644
 --- a/src/inspector/v8-inspector-session-impl.h
 +++ b/src/inspector/v8-inspector-session-impl.h
 @@ -8,2 +8,3 @@
  #include <memory>
 +#include <optional>
  #include <vector>
-@@ -153,2 +154,3 @@ class V8InspectorSessionImpl : public V8InspectorSession,
+@@ -153,3 +154,4 @@ class V8InspectorSessionImpl : public V8InspectorSession,
    std::unique_ptr<StringBuffer> serializeForFrontend(
-+      std::optional<int> call_id,
-       std::unique_ptr<protocol::Serializable> message);
+-      std::unique_ptr<protocol::Serializable> message);
++      std::unique_ptr<protocol::Serializable> message,
++      std::optional<int> callId = std::nullopt);
+   int m_contextGroupId;
+diff --git a/test/inspector/regress/regress-590989971-expected.txt b/test/inspector/regress/regress-590989971-expected.txt
+new file mode 100644
+index 0000000..bcce4ec
+--- /dev/null
++++ b/test/inspector/regress/regress-590989971-expected.txt
+@@ -0,0 +1,4 @@
++Tests that serializing deeply nested objects returns an error instead of crashing.
++deep 200: error -32000: Failed to convert response to JSON: CBOR: stack limit exceeded at position <pos>
++returnByValue 350: error -32000: Failed to convert response to JSON: CBOR: stack limit exceeded at position <pos>
++deep 90: ok
+diff --git a/test/inspector/regress/regress-590989971.js b/test/inspector/regress/regress-590989971.js
+new file mode 100644
+index 0000000..3b9eff2
+--- /dev/null
++++ b/test/inspector/regress/regress-590989971.js
+@@ -0,0 +1,49 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++const {Protocol} = InspectorTest.start(
++    'Tests that serializing deeply nested objects returns an error instead of crashing.');
++
++function makeNestedObjectExpression(depth) {
++  return `(() => {
++    const root = {};
++    let object = root;
++    for (let i = 0; i < ${depth}; i++) object = object.next = {i};
++    return root;
++  })()`;
++}
++
++function logResult(label, response) {
++  if (response.error) {
++    const message = response.error.message.replace(
++        /at position \d+/, 'at position <pos>');
++    InspectorTest.log(`${label}: error ${response.error.code}: ${message}`);
++  } else {
++    InspectorTest.log(`${label}: ok`);
++  }
++}
++
++(async () => {
++  // CBOR-to-JSON conversion enforces a 300-level nesting limit (kStackLimit).
++  // Deep serialization emits 3 CBOR containers per JS object level (the
++  // {type, value} map, the value array, and the [key, value] entry array), so
++  // 200 levels exceed the 300-level limit.
++  logResult('deep 200', await Protocol.Runtime.evaluate({
++    expression: makeNestedObjectExpression(200),
++    serializationOptions: {serialization: 'deep'},
++  }));
++  // returnByValue emits 1 CBOR map per JS object level, so 350 levels exceed
++  // the 300-level limit.
++  logResult('returnByValue 350', await Protocol.Runtime.evaluate({
++    expression: makeNestedObjectExpression(350),
++    returnByValue: true,
++  }));
++  // 90 levels produce ~270 CBOR containers, which stays within the 300-level
++  // limit.
++  logResult('deep 90', await Protocol.Runtime.evaluate({
++    expression: makeNestedObjectExpression(90),
++    serializationOptions: {serialization: 'deep'},
++  }));
++  InspectorTest.completeTest();
++})();
