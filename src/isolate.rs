@@ -113,6 +113,11 @@ pub enum ContextDependants {
   SomeDependants,
 }
 
+/// Classifies API wrappers for V8's native `Error.isError` implementation.
+/// The callback must not invoke JavaScript or throw an exception.
+pub type IsJSApiWrapperNativeErrorCallback =
+  unsafe extern "C" fn(*mut RealIsolate, Local<Object>) -> bool;
+
 /// Memory pressure level for the MemoryPressureNotification.
 /// None hints V8 that there is no memory pressure.
 /// Moderate hints V8 to speed up incremental garbage collection at the cost
@@ -213,6 +218,11 @@ pub type WasmAsyncResolvePromiseCallback = unsafe extern "C" fn(
 
 pub type AllowWasmCodeGenerationCallback =
   unsafe extern "C" fn(Local<Context>, Local<String>) -> bool;
+
+/// Selects whether a Context exposes its SharedArrayBuffer constructor when
+/// V8's `--enable-sharedarraybuffer-per-context` flag is enabled.
+pub type SharedArrayBufferConstructorEnabledCallback =
+  unsafe extern "C" fn(Local<Context>) -> bool;
 
 /// HostInitializeImportMetaObjectCallback is called the first time import.meta
 /// is accessed for a module. Subsequent access will reuse the same value.
@@ -820,6 +830,14 @@ unsafe extern "C" {
     isolate: *mut RealIsolate,
     callback: AllowWasmCodeGenerationCallback,
   );
+  fn v8__Isolate__SetSharedArrayBufferConstructorEnabledCallback(
+    isolate: *mut RealIsolate,
+    callback: SharedArrayBufferConstructorEnabledCallback,
+  );
+  fn v8__Isolate__InstallConditionalFeatures(
+    isolate: *mut RealIsolate,
+    context: *const Context,
+  );
   fn v8__Isolate__SetHostInitializeImportMetaObjectCallback(
     isolate: *mut RealIsolate,
     callback: HostInitializeImportMetaObjectCallback,
@@ -858,6 +876,10 @@ unsafe extern "C" {
   fn v8__Isolate__SetFailedAccessCheckCallbackFunction(
     isolate: *mut RealIsolate,
     callback: FailedAccessCheckCallback,
+  );
+  fn v8__Isolate__SetIsJSApiWrapperNativeErrorCallback(
+    isolate: *mut RealIsolate,
+    callback: IsJSApiWrapperNativeErrorCallback,
   );
   fn v8__Isolate__RequestInterrupt(
     isolate: *const RealIsolate,
@@ -945,6 +967,21 @@ impl UnsafeRawIsolatePtr {
 pub struct RealIsolate(Opaque);
 
 impl Isolate {
+  /// Installs the embedder's native error classifier for API wrappers.
+  /// Ordinary JavaScript errors and Proxies remain classified by V8 itself.
+  #[inline(always)]
+  pub fn set_is_js_api_wrapper_native_error_callback(
+    &mut self,
+    callback: IsJSApiWrapperNativeErrorCallback,
+  ) {
+    unsafe {
+      v8__Isolate__SetIsJSApiWrapperNativeErrorCallback(
+        self.as_real_ptr(),
+        callback,
+      )
+    }
+  }
+
   /// Installs the callback invoked when an object access check fails and no
   /// failed-access interceptor handles the operation.
   #[inline(always)]
@@ -1782,6 +1819,31 @@ impl Isolate {
         self.as_real_ptr(),
         callback,
       );
+    }
+  }
+
+  /// Set the native policy for exposing the SharedArrayBuffer constructor.
+  /// Requires `--enable-sharedarraybuffer-per-context`; unbound contexts should
+  /// return false until their embedder policy is available.
+  #[inline(always)]
+  pub fn set_shared_array_buffer_constructor_enabled_callback(
+    &mut self,
+    callback: SharedArrayBufferConstructorEnabledCallback,
+  ) {
+    unsafe {
+      v8__Isolate__SetSharedArrayBufferConstructorEnabledCallback(
+        self.as_real_ptr(),
+        callback,
+      );
+    }
+  }
+
+  /// Install dynamically enabled V8 features after binding a Context's native
+  /// policy. This adds eligible features; it does not remove existing globals.
+  #[inline(always)]
+  pub fn install_conditional_features(&mut self, context: Local<Context>) {
+    unsafe {
+      v8__Isolate__InstallConditionalFeatures(self.as_real_ptr(), &*context);
     }
   }
 
