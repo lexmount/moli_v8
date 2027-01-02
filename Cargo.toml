@@ -132,10 +132,12 @@ which = "6"
 home = "0"
 bindgen = "0.72"
 cc = "1.2.57"
+object = { version = "0.40", default-features = false, features = ["archive", "read_core", "std"] }
 
 [dev-dependencies]
 # build.rs is also compiled as a test target.
 cc = "1.2.57"
+object = { version = "0.40", default-features = false, features = ["archive", "read_core", "std"] }
 miniz_oxide = "0.8.8"
 gzip-header = "1.0.0"
 ruzstd = "0.9.1"

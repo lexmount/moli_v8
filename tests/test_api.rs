@@ -11876,6 +11876,38 @@ fn backing_store_resizable() {
 }
 
 #[test]
+fn current_script_context_tracks_the_author_frame() {
+  let _setup_guard = setup::parallel_test();
+  let isolate = &mut v8::Isolate::new(Default::default());
+  v8::scope!(let scope, isolate);
+  let caller = v8::Context::new(scope, Default::default());
+  let callee = v8::Context::new(scope, Default::default());
+  let scope = &mut v8::ContextScope::new(scope, caller);
+  assert!(v8::StackTrace::current_script_context(scope).is_none());
+  callee.set_security_token(caller.get_security_token(scope));
+
+  fn context(
+    scope: &mut v8::PinScope,
+    _args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue<v8::Value>,
+  ) {
+    if let Some(ctx) = v8::StackTrace::current_script_context(scope) {
+      rv.set(ctx.global(scope).into());
+    }
+  }
+  let callback = {
+    let scope = &mut v8::ContextScope::new(scope, callee);
+    v8::Function::new(scope, context).unwrap()
+  };
+  let global = caller.global(scope);
+  let key = v8::String::new(scope, "current").unwrap();
+  global.set(scope, key.into(), callback.into()).unwrap();
+  let result = eval(scope, "current() === globalThis").unwrap();
+  assert!(result.is_true());
+  assert!(v8::StackTrace::current_script_context(scope).is_none());
+}
+
+#[test]
 fn current_stack_trace() {
   let _setup_guard = setup::parallel_test();
 
